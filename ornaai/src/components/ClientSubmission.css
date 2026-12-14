@@ -1,0 +1,194 @@
+.client-submission {
+    padding: 100px 8%;
+    background: #faf8f5;
+    color: #29231f;
+}
+
+.submission-heading {
+    max-width: 750px;
+    margin: 0 auto 60px;
+    text-align: center;
+}
+
+.submission-eyebrow {
+    color: #a17b53;
+    letter-spacing: 3px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.submission-heading h1 {
+    font-family: Georgia, serif;
+    font-size: clamp(38px, 5vw, 62px);
+    font-weight: 400;
+    margin: 20px 0;
+}
+
+.submission-heading h1 span {
+    color: #a17b53;
+    font-style: italic;
+}
+
+.submission-heading > p:last-child {
+    color: #77716b;
+    line-height: 1.8;
+    font-size: 15px;
+}
+
+.submission-form {
+    max-width: 850px;
+    margin: auto;
+    padding: 45px;
+    background: white;
+    border: 1px solid #eee8df;
+}
+
+.form-section {
+    margin-bottom: 45px;
+}
+
+.form-section h2 {
+    font-family: Georgia, serif;
+    font-size: 25px;
+    font-weight: 400;
+    margin-bottom: 25px;
+}
+
+.form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px;
+}
+
+.form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 22px;
+}
+
+.form-group label {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.form-group input,
+.form-group select,
+.form-group textarea {
+    width: 100%;
+    padding: 14px;
+    border: 1px solid #e5ded5;
+    background: #fdfcfb;
+    font-family: inherit;
+    font-size: 14px;
+    outline: none;
+}
+
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus {
+    border-color: #a17b53;
+}
+
+.form-group textarea {
+    resize: vertical;
+}
+
+.upload-area {
+    min-height: 190px;
+    border: 1px dashed #b9a48d;
+    background: #fdfbf8;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    cursor: pointer;
+    text-align: center;
+    padding: 25px;
+}
+
+.upload-icon {
+    font-size: 35px;
+    color: #a17b53;
+}
+
+.upload-area strong {
+    font-family: Georgia, serif;
+    font-size: 19px;
+    font-weight: 400;
+}
+
+.upload-area span:last-of-type {
+    color: #898078;
+    font-size: 12px;
+}
+
+.upload-area input {
+    display: none;
+}
+
+.selected-images {
+    margin-top: 18px;
+    display: grid;
+    gap: 8px;
+}
+
+.selected-images div {
+    padding: 10px 14px;
+    background: #f7f3ee;
+    font-size: 13px;
+}
+
+.image-count {
+    font-size: 12px;
+    color: #82776c;
+    margin-top: 12px;
+}
+
+.submission-button {
+    width: 100%;
+    padding: 17px;
+    border: none;
+    background: #29231f;
+    color: white;
+    font-size: 14px;
+    cursor: pointer;
+    transition: 0.3s;
+}
+
+.submission-button:hover {
+    background: #a17b53;
+}
+
+.submission-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.success-message {
+    color: #287747;
+    text-align: center;
+    margin-top: 20px;
+}
+
+.error-message {
+    color: #c0392b;
+    text-align: center;
+    margin-top: 20px;
+}
+
+@media (max-width: 650px) {
+    .client-submission {
+        padding: 65px 5%;
+    }
+
+    .submission-form {
+        padding: 25px 18px;
+    }
+
+    .form-grid {
+        grid-template-columns: 1fr;
+        gap: 0;
+    }
+}

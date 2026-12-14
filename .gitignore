@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+backend/uploads/ornaai/backend/uploads/
+ornaai/backend/generated/
+ornaai/backend/data/*.json
+.vscode/time-analytics.json
+ornaai/backend/uploads/
