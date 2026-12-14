@@ -78,47 +78,177 @@ const upload = multer({
 
 // JSON DATABASE HELPERS
 
+// JSON DATABASE HELPERS
+
+const fileWriteQueues = new Map()
+const batchUpdateQueue = {
+    current: Promise.resolve()
+}
+
 async function readJSON(file) {
 
-    return JSON.parse(
-        await fs.promises.readFile(file, 'utf-8')
-    )
+    try {
+
+        return JSON.parse(
+            await fs.promises.readFile(file, 'utf-8')
+        )
+
+    } catch (error) {
+
+        if (error.code === 'ENOENT') {
+            return []
+        }
+
+        throw error
+
+    }
 
 }
 
 async function writeJSON(file, data) {
 
-    const temporaryFile = `${file}.tmp`
+    const previousWrite =
+        fileWriteQueues.get(file) || Promise.resolve()
 
-    await fs.promises.writeFile(
-        temporaryFile,
-        JSON.stringify(data, null, 2)
+    const currentWrite = previousWrite.then(async () => {
+
+        const temporaryFile =
+            `${file}.${randomUUID()}.tmp`
+
+        try {
+
+            await fs.promises.writeFile(
+                temporaryFile,
+                JSON.stringify(data, null, 2),
+                'utf-8'
+            )
+
+            const MAX_RENAME_RETRIES = 8
+
+            for (
+                let attempt = 1;
+                attempt <= MAX_RENAME_RETRIES;
+                attempt++
+            ) {
+
+                try {
+
+                    await fs.promises.rename(
+                        temporaryFile,
+                        file
+                    )
+
+                    console.log(
+                        `JSON saved successfully: ${file}`
+                    )
+
+                    return
+
+                } catch (error) {
+
+                    const retryable =
+                        error.code === 'EPERM' ||
+                        error.code === 'EBUSY' ||
+                        error.code === 'EACCES'
+
+                    if (
+                        !retryable ||
+                        attempt === MAX_RENAME_RETRIES
+                    ) {
+                        throw error
+                    }
+
+                    const waitTime = attempt * 300
+
+                    console.log(
+                        `File temporarily locked: ${file}. Retry ${attempt}/${MAX_RENAME_RETRIES} in ${waitTime}ms`
+                    )
+
+                    await new Promise(resolve =>
+                        setTimeout(resolve, waitTime)
+                    )
+
+                }
+
+            }
+
+        } catch (error) {
+
+            console.error(
+                `JSON write failed for ${file}:`,
+                error.message
+            )
+
+            throw error
+
+        } finally {
+
+            try {
+
+                await fs.promises.unlink(temporaryFile)
+
+            } catch (error) {
+
+                if (error.code !== 'ENOENT') {
+                    console.error(
+                        'Temporary file cleanup failed:',
+                        error.message
+                    )
+                }
+
+            }
+
+        }
+
+    })
+
+    fileWriteQueues.set(
+        file,
+        currentWrite.catch(() => {})
     )
 
-    await fs.promises.rename(
-        temporaryFile,
-        file
-    )
+    return currentWrite
 
 }
 
 async function updateBatch(batchId, callback) {
 
-    const batches = await readJSON(batchesFile)
+    const previousUpdate = batchUpdateQueue.current
 
-    const index = batches.findIndex(
-        batch => batch.id === batchId
-    )
+    let release
 
-    if (index === -1) {
-        throw new Error('Batch not found.')
+    batchUpdateQueue.current = new Promise(resolve => {
+        release = resolve
+    })
+
+    await previousUpdate
+
+    try {
+
+        const batches = await readJSON(batchesFile)
+
+        const index = batches.findIndex(
+            batch => batch.id === batchId
+        )
+
+        if (index === -1) {
+            throw new Error('Batch not found.')
+        }
+
+        callback(batches[index])
+
+        await writeJSON(
+            batchesFile,
+            batches
+        )
+
+        return batches[index]
+
+    } finally {
+
+        release()
+
     }
-
-    callback(batches[index])
-
-    await writeJSON(batchesFile, batches)
-
-    return batches[index]
 
 }
 
@@ -184,6 +314,15 @@ function calculateProgress(batch) {
 
 // IMAGE GENERATION
 
+// IMAGE GENERATION
+
+const MAX_GENERATION_RETRIES = 3
+const GENERATION_TIMEOUT = 120000
+
+function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 async function generateImage(filePath, prompt) {
 
     const imageBuffer = await sharp(filePath)
@@ -193,53 +332,163 @@ async function generateImage(filePath, prompt) {
         .jpeg()
         .toBuffer()
 
-    const formData = new FormData()
+    const imageUrl =
+        `${API}/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`
 
-    formData.append('prompt', prompt)
+    for (
+        let attempt = 1;
+        attempt <= MAX_GENERATION_RETRIES;
+        attempt++
+    ) {
 
-    formData.append(
-        'input_image_0',
-        new Blob([imageBuffer], {
-            type: 'image/jpeg'
-        }),
-        'jewellery.jpg'
-    )
+        try {
 
-    formData.append('width', '576')
-    formData.append('height', '1024')
+            console.log(
+                `FLUX generation API attempt ${attempt}/${MAX_GENERATION_RETRIES}`
+            )
 
-    const response = await fetch(
-        `${API}/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
-        {
-            method: 'POST',
+            const formData = new FormData()
 
-            headers: {
-                Authorization:
-                    `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`
-            },
+            formData.append('prompt', prompt)
 
-            body: formData
+            formData.append(
+                'input_image_0',
+                new Blob([imageBuffer], {
+                    type: 'image/jpeg'
+                }),
+                'jewellery.jpg'
+            )
+
+            formData.append('width', '576')
+            formData.append('height', '1024')
+
+            const response = await fetch(
+                imageUrl,
+                {
+                    method: 'POST',
+
+                    headers: {
+                        Authorization:
+                            `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`
+                    },
+
+                    body: formData,
+
+                    signal: AbortSignal.timeout(
+                        GENERATION_TIMEOUT
+                    )
+                }
+            )
+
+            const responseText = await response.text()
+
+            let result
+
+            try {
+
+                result = JSON.parse(responseText)
+
+            } catch {
+
+                throw new Error(
+                    'Cloudflare returned an invalid JSON response.'
+                )
+
+            }
+
+            if (!response.ok || !result.success) {
+
+                const errorMessage =
+                    result.errors?.[0]?.message ||
+                    `Cloudflare API returned HTTP ${response.status}.`
+
+                const retryable =
+                    response.status === 408 ||
+                    response.status === 429 ||
+                    response.status >= 500
+
+                if (!retryable) {
+                    throw new Error(errorMessage)
+                }
+
+                throw Object.assign(
+                    new Error(errorMessage),
+                    {
+                        retryable: true
+                    }
+                )
+
+            }
+
+            if (!result.result?.image) {
+
+                throw new Error(
+                    'Cloudflare did not return a generated image.'
+                )
+
+            }
+
+            const generatedBuffer = Buffer.from(
+                result.result.image,
+                'base64'
+            )
+
+            if (!generatedBuffer.length) {
+
+                throw new Error(
+                    'Generated image is empty.'
+                )
+
+            }
+
+            // VALIDATE GENERATED IMAGE
+
+            await sharp(generatedBuffer).metadata()
+
+            console.log(
+                'FLUX image generation successful.'
+            )
+
+            return generatedBuffer
+
+        } catch (error) {
+
+            const retryable =
+                error.retryable === true ||
+                error.name === 'TypeError' ||
+                error.name === 'TimeoutError' ||
+                error.name === 'AbortError'
+
+            console.error(
+                `FLUX generation attempt ${attempt} failed:`,
+                error.message
+            )
+
+            if (
+                !retryable ||
+                attempt === MAX_GENERATION_RETRIES
+            ) {
+
+                throw new Error(
+                    `Image generation failed after ${attempt} attempt(s): ${error.message}`
+                )
+
+            }
+
+            const waitTime = attempt * 2000
+
+            console.log(
+                `Retrying FLUX generation in ${waitTime / 1000} seconds...`
+            )
+
+            await delay(waitTime)
+
         }
-    )
-
-    const result = await response.json()
-
-    if (!response.ok || !result.success) {
-
-        throw new Error(
-            result.errors?.[0]?.message ||
-            'Cloudflare image generation failed.'
-        )
 
     }
 
-    if (!result.result?.image) {
-        throw new Error('AI did not return an image.')
-    }
-
-    return Buffer.from(
-        result.result.image,
-        'base64'
+    throw new Error(
+        'Image generation failed.'
     )
 
 }

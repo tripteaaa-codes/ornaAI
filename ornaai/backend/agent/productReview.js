@@ -5,6 +5,13 @@ dotenv.config()
 
 const MODEL_URL = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`
 
+const MAX_RETRIES = 3
+const REQUEST_TIMEOUT = 60000
+
+function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 function createFallbackReview(aiResponse = '') {
     return {
         score: 0,
@@ -16,9 +23,12 @@ function createFallbackReview(aiResponse = '') {
         shapePreserved: false,
         visibility: 'UNCERTAIN',
         issues: [
-            'The AI inspection could not produce a verified structured report.'
+            'Automated inspection could not produce a reliable structured comparison.'
         ],
-        feedback: aiResponse || 'Manual inspection is required.'
+        feedback: aiResponse
+            ? `Manual inspection required. AI observation: ${aiResponse.slice(0, 1000)}`
+            : 'Manual product inspection is required.',
+        revisionInstructions: 'A human reviewer must inspect the original and generated images.'
     }
 }
 
@@ -47,15 +57,6 @@ function validateReview(data) {
         'HUMAN_REVIEW'
     ]
 
-    if (
-        !decisions.includes(data.decision) ||
-        typeof data.score !== 'number' ||
-        data.score < 0 ||
-        data.score > 100
-    ) {
-        throw new Error('Invalid AI inspection result.')
-    }
-
     const booleanFields = [
         'designPreserved',
         'gemstonePreserved',
@@ -63,23 +64,40 @@ function validateReview(data) {
         'shapePreserved'
     ]
 
+    const preservationValues = [
+        'PRESERVED',
+        'PARTIALLY_PRESERVED',
+        'NOT_PRESERVED',
+        'UNCERTAIN'
+    ]
+
+    const visibilityValues = [
+        'CLEAR',
+        'PARTIALLY_VISIBLE',
+        'UNCERTAIN'
+    ]
+
+    if (
+        !decisions.includes(data.decision) ||
+        typeof data.score !== 'number' ||
+        !Number.isFinite(data.score) ||
+        data.score < 0 ||
+        data.score > 100
+    ) {
+        throw new Error('Invalid AI inspection result.')
+    }
+
     for (const field of booleanFields) {
         if (typeof data[field] !== 'boolean') {
             throw new Error(`Invalid inspection field: ${field}`)
         }
     }
 
-    if (
-        !['PRESERVED', 'PARTIALLY_PRESERVED', 'NOT_PRESERVED', 'UNCERTAIN']
-            .includes(data.productPreservation)
-    ) {
+    if (!preservationValues.includes(data.productPreservation)) {
         throw new Error('Invalid product preservation result.')
     }
 
-    if (
-        !['CLEAR', 'PARTIALLY_VISIBLE', 'UNCERTAIN']
-            .includes(data.visibility)
-    ) {
+    if (!visibilityValues.includes(data.visibility)) {
         throw new Error('Invalid visibility result.')
     }
 
@@ -87,11 +105,22 @@ function validateReview(data) {
         data.issues = []
     }
 
-    if (typeof data.feedback !== 'string') {
-        data.feedback = 'No inspection explanation provided.'
+    data.issues = data.issues
+        .filter(issue => typeof issue === 'string')
+        .map(issue => issue.trim())
+        .filter(Boolean)
+
+    if (typeof data.feedback !== 'string' || !data.feedback.trim()) {
+        data.feedback = 'The inspection requires manual review.'
     }
 
-    // Never allow uncertain product details to be automatically approved.
+    if (
+        typeof data.revisionInstructions !== 'string' ||
+        !data.revisionInstructions.trim()
+    ) {
+        data.revisionInstructions =
+            'Preserve the original jewellery design, gemstone placement, metal colour and structure.'
+    }
 
     const allPreserved = booleanFields.every(
         field => data[field] === true
@@ -103,11 +132,25 @@ function validateReview(data) {
             !allPreserved ||
             data.productPreservation !== 'PRESERVED' ||
             data.visibility !== 'CLEAR' ||
-            data.issues.length > 0
+            data.issues.length > 0 ||
+            data.score < 90
         )
     ) {
         data.decision = 'HUMAN_REVIEW'
-        data.feedback += ' Automatic approval was blocked because the inspection contains uncertain or inconsistent results.'
+        data.feedback +=
+            ' Automatic approval was blocked because the inspection did not satisfy all preservation requirements.'
+    }
+
+    if (
+        data.decision === 'REVISION_REQUIRED' &&
+        data.issues.length === 0
+    ) {
+        data.issues.push(
+            'The AI identified a preservation problem but did not specify the exact difference.'
+        )
+
+        data.revisionInstructions =
+            'Re-examine the original product photograph and preserve every visible jewellery detail.'
     }
 
     if (data.decision === 'HUMAN_REVIEW') {
@@ -115,6 +158,102 @@ function validateReview(data) {
     }
 
     return data
+}
+
+async function requestInspection(payload) {
+
+    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+
+        try {
+
+            console.log(
+                `Quality inspection API attempt ${attempt}/${MAX_RETRIES}`
+            )
+
+            const response = await fetch(
+                MODEL_URL,
+                {
+                    method: 'POST',
+
+                    headers: {
+                        Authorization:
+                            `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
+                        'Content-Type': 'application/json'
+                    },
+
+                    body: JSON.stringify(payload),
+
+                    signal: AbortSignal.timeout(REQUEST_TIMEOUT)
+                }
+            )
+
+            const responseText = await response.text()
+
+            let result
+
+            try {
+                result = JSON.parse(responseText)
+            } catch {
+                throw new Error('Cloudflare returned an invalid response.')
+            }
+
+            if (!response.ok || !result.success) {
+
+                const errorMessage =
+                    result.errors?.[0]?.message ||
+                    `Cloudflare API returned HTTP ${response.status}.`
+
+                const retryable =
+                    response.status === 408 ||
+                    response.status === 429 ||
+                    response.status >= 500
+
+                if (!retryable) {
+                    throw new Error(errorMessage)
+                }
+
+                throw Object.assign(
+                    new Error(errorMessage),
+                    { retryable: true }
+                )
+            }
+
+            const aiResponse = result.result?.response
+
+            if (!aiResponse || typeof aiResponse !== 'string') {
+                throw new Error('The inspection model returned an empty response.')
+            }
+
+            return aiResponse
+
+        } catch (error) {
+
+            const retryable =
+                error.retryable === true ||
+                error.name === 'TypeError' ||
+                error.name === 'TimeoutError' ||
+                error.name === 'AbortError'
+
+            console.error(
+                `Quality inspection attempt ${attempt} failed:`,
+                error.message
+            )
+
+            if (!retryable || attempt === MAX_RETRIES) {
+                throw error
+            }
+
+            const waitTime = attempt * 2000
+
+            console.log(
+                `Retrying quality inspection in ${waitTime / 1000} seconds...`
+            )
+
+            await delay(waitTime)
+        }
+    }
+
+    throw new Error('Quality inspection failed.')
 }
 
 export async function reviewProduct(
@@ -130,8 +269,6 @@ export async function reviewProduct(
         throw new Error('Cloudflare credentials are missing.')
     }
 
-    // Prepare original image.
-
     const originalImage = await sharp(originalPath)
         .resize(700, 700, {
             fit: 'contain',
@@ -140,8 +277,6 @@ export async function reviewProduct(
         .jpeg()
         .toBuffer()
 
-    // Prepare generated image.
-
     const generatedImage = await sharp(generatedPath)
         .resize(700, 700, {
             fit: 'contain',
@@ -149,8 +284,6 @@ export async function reviewProduct(
         })
         .jpeg()
         .toBuffer()
-
-    // Comparison labels.
 
     const originalLabel = Buffer.from(`
         <svg width="700" height="60">
@@ -175,8 +308,6 @@ export async function reviewProduct(
             </text>
         </svg>
     `)
-
-    // Create side-by-side comparison.
 
     const comparisonImage = await sharp({
         create: {
@@ -214,72 +345,87 @@ export async function reviewProduct(
     const imageBase64 =
         `data:image/jpeg;base64,${comparisonImage.toString('base64')}`
 
-    // AI inspection instructions.
-
     const prompt = `
 You are OrnaAI's professional Jewellery Quality Inspector.
 
-You must carefully compare the two images.
+Compare the LEFT and RIGHT photographs carefully.
 
-LEFT IMAGE: Original jewellery photograph.
-RIGHT IMAGE: AI-generated campaign photograph.
+LEFT: Original jewellery photograph.
+RIGHT: AI-generated campaign photograph.
 
 Requested transformation: ${transformation}
 
-Your primary responsibility is PRODUCT PRESERVATION.
+Your PRIMARY responsibility is to determine whether the original jewellery product has been preserved.
 
-Inspect these properties:
+Inspect the following properties:
 
-1. DESIGN PRESERVATION
-Compare the jewellery's original design and craftsmanship.
+1. DESIGN:
+Compare the original and generated jewellery design, craftsmanship and visible components.
 
-2. GEMSTONE PLACEMENT
-Check the number, position, arrangement and setting of gemstones.
+2. GEMSTONE PLACEMENT:
+Compare gemstone count, positions, arrangement, settings and spacing.
 
-3. GEMSTONE COLOUR
+3. GEMSTONE COLOUR:
 Check whether gemstone colours have changed.
 
-4. METAL COLOUR
-Compare gold, silver, rose gold and other metal tones.
+4. METAL COLOUR:
+Compare the original and generated metal tones.
 
-5. SHAPE AND STRUCTURE
-Check the jewellery's original outline, dimensions and structure.
+5. SHAPE AND STRUCTURE:
+Check the outline, dimensions, pendant shape, links, chain, earring components and other visible structures.
 
-6. VISIBILITY
-Determine whether the jewellery is clearly visible in the generated image.
+6. VISIBILITY:
+Determine whether the jewellery is sufficiently visible to inspect.
 
-7. INVENTED DETAILS
-Identify additional, missing or altered jewellery components.
+7. INVENTED OR MISSING DETAILS:
+Identify additional, missing, replaced or altered jewellery components.
 
-IMPORTANT RULES:
+IMPORTANT:
 
-- Do not confuse an attractive campaign with an accurate product.
+- A beautiful campaign is not necessarily an accurate product representation.
+- A different model, outfit or background is allowed.
+- Do not penalize changes to the model, outfit, lighting or background.
+- Focus on the jewellery itself.
 - Do not assume that the product is preserved.
 - Do not invent observations.
-- If a detail cannot be compared, mark it uncertain.
 - If the jewellery is too small or unclear, choose HUMAN_REVIEW.
-- Never claim guaranteed product identity.
-- Do not automatically approve uncertain results.
+- Distinguish visible differences from details that cannot be verified.
+- Do not claim exact identity when visual evidence is insufficient.
 
 SCORING:
 
-90-100: Strong visual preservation.
-70-89: Some differences or uncertainty.
-40-69: Significant differences.
-0-39: Major differences or insufficient evidence.
+90-100: Strong visible jewellery preservation.
+70-89: Mostly preserved, with some differences.
+40-69: Significant jewellery differences.
+0-39: Major changes or very poor preservation.
 
 DECISIONS:
 
 APPROVE:
-Only when all important jewellery properties appear preserved and clearly visible.
+Only if all four preservation properties are true, visibility is CLEAR, score is at least 90 and issues is empty.
 
 REVISION_REQUIRED:
-When visible product changes or missing details are identified.
+Use when visible jewellery alterations, missing components or design differences are identified.
 
 HUMAN_REVIEW:
-When the comparison is unclear or the result cannot be verified.
+Use when the comparison is unclear or important details cannot be verified.
 
-Return one JSON object only.
+ISSUES:
+
+Every identified issue must be written as a specific observation.
+
+For example:
+- Original pendant has a teardrop shape; generated pendant has a different outline.
+- Original has green gemstones; generated image shows clear gemstones.
+- Original contains three visible decorative components; generated image contains two.
+
+Do not return an empty issues array when you have identified actual differences.
+
+REVISION INSTRUCTIONS:
+
+Provide practical instructions explaining what the next generation must correct.
+
+Return ONLY one valid JSON object.
 
 Use this exact structure:
 
@@ -293,57 +439,31 @@ Use this exact structure:
     "shapePreserved": false,
     "visibility": "UNCERTAIN",
     "issues": [],
-    "feedback": "Explain the comparison."
+    "feedback": "Explain the comparison with specific observations.",
+    "revisionInstructions": "Explain exactly what must be corrected."
 }
 
-Allowed productPreservation values:
+Allowed productPreservation:
 PRESERVED, PARTIALLY_PRESERVED, NOT_PRESERVED, UNCERTAIN
 
-Allowed visibility values:
+Allowed visibility:
 CLEAR, PARTIALLY_VISIBLE, UNCERTAIN
 
-Allowed decision values:
+Allowed decisions:
 APPROVE, REVISION_REQUIRED, HUMAN_REVIEW
 `
 
-    // Send images to Cloudflare Vision AI.
-
-    const response = await fetch(
-        MODEL_URL,
-        {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                messages: [
-                    {
-                        role: 'user',
-                        content: prompt
-                    }
-                ],
-                image: imageBase64,
-                max_tokens: 1000,
-                temperature: 0
-            })
-        }
-    )
-
-    const result = await response.json()
-
-    if (!response.ok || !result.success) {
-        throw new Error(
-            result.errors?.[0]?.message ||
-            'Cloudflare product inspection failed.'
-        )
-    }
-
-    const aiResponse = result.result?.response
-
-    if (!aiResponse || typeof aiResponse !== 'string') {
-        throw new Error('The inspection model returned an empty response.')
-    }
+    const aiResponse = await requestInspection({
+        messages: [
+            {
+                role: 'user',
+                content: prompt
+            }
+        ],
+        image: imageBase64,
+        max_tokens: 1200,
+        temperature: 0
+    })
 
     console.log('\n========== ORNA AI RAW RESPONSE ==========\n')
     console.log(aiResponse)
@@ -359,7 +479,11 @@ APPROVE, REVISION_REQUIRED, HUMAN_REVIEW
 
     } catch (error) {
 
-        console.error('OrnaAI Inspection Parsing Error:', error.message)
+        console.error(
+            'OrnaAI Inspection Parsing Error:',
+            error.message
+        )
+
         console.error('AI Inspection Response:', aiResponse)
 
         review = createFallbackReview(aiResponse)
