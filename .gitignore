@@ -8,3 +8,5 @@ ornaai/backend/generated/
 ornaai/backend/data/*.json
 .vscode/time-analytics.json
 ornaai/backend/uploads/
+*.tmp
+*.tmp
