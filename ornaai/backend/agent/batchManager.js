@@ -8,9 +8,10 @@ import { createCreativePlan } from './creativeAgent.js'
 import { reviewProduct } from './productReview.js'
 import { recognizeJewellery } from './jewelleryRecognition.js'
 
-const router = express.Router()
+import './cloudflareProvider.js'
+import { runAI } from './providerManager.js'
 
-const API = 'https://api.cloudflare.com/client/v4'
+const router = express.Router()
 
 const batchesFile = 'data/batches.json'
 const campaignsFile = 'data/campaigns.json'
@@ -78,9 +79,8 @@ const upload = multer({
 
 // JSON DATABASE HELPERS
 
-// JSON DATABASE HELPERS
-
 const fileWriteQueues = new Map()
+
 const batchUpdateQueue = {
     current: Promise.resolve()
 }
@@ -312,16 +312,9 @@ function calculateProgress(batch) {
 
 }
 
-// IMAGE GENERATION
+// IMAGE GENERATION THROUGH AI PROVIDER MANAGER
 
-// IMAGE GENERATION
-
-const MAX_GENERATION_RETRIES = 3
 const GENERATION_TIMEOUT = 120000
-
-function delay(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms))
-}
 
 async function generateImage(filePath, prompt) {
 
@@ -332,164 +325,61 @@ async function generateImage(filePath, prompt) {
         .jpeg()
         .toBuffer()
 
-    const imageUrl =
-        `${API}/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`
+    const formData = new FormData()
 
-    for (
-        let attempt = 1;
-        attempt <= MAX_GENERATION_RETRIES;
-        attempt++
-    ) {
+    formData.append('prompt', prompt)
 
-        try {
+    formData.append(
+        'input_image_0',
+        new Blob([imageBuffer], {
+            type: 'image/jpeg'
+        }),
+        'jewellery.jpg'
+    )
 
-            console.log(
-                `FLUX generation API attempt ${attempt}/${MAX_GENERATION_RETRIES}`
-            )
+    formData.append('width', '576')
+    formData.append('height', '1024')
 
-            const formData = new FormData()
+    console.log(
+        'Requesting image generation through AI Provider Manager.'
+    )
 
-            formData.append('prompt', prompt)
+    const { result, provider } = await runAI('image', {
+        model: '@cf/black-forest-labs/flux-2-klein-4b',
+        formData,
+        timeout: GENERATION_TIMEOUT
+    })
 
-            formData.append(
-                'input_image_0',
-                new Blob([imageBuffer], {
-                    type: 'image/jpeg'
-                }),
-                'jewellery.jpg'
-            )
+    console.log(
+        `Image generation provider: ${provider}`
+    )
 
-            formData.append('width', '576')
-            formData.append('height', '1024')
-
-            const response = await fetch(
-                imageUrl,
-                {
-                    method: 'POST',
-
-                    headers: {
-                        Authorization:
-                            `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`
-                    },
-
-                    body: formData,
-
-                    signal: AbortSignal.timeout(
-                        GENERATION_TIMEOUT
-                    )
-                }
-            )
-
-            const responseText = await response.text()
-
-            let result
-
-            try {
-
-                result = JSON.parse(responseText)
-
-            } catch {
-
-                throw new Error(
-                    'Cloudflare returned an invalid JSON response.'
-                )
-
-            }
-
-            if (!response.ok || !result.success) {
-
-                const errorMessage =
-                    result.errors?.[0]?.message ||
-                    `Cloudflare API returned HTTP ${response.status}.`
-
-                const retryable =
-                    response.status === 408 ||
-                    response.status === 429 ||
-                    response.status >= 500
-
-                if (!retryable) {
-                    throw new Error(errorMessage)
-                }
-
-                throw Object.assign(
-                    new Error(errorMessage),
-                    {
-                        retryable: true
-                    }
-                )
-
-            }
-
-            if (!result.result?.image) {
-
-                throw new Error(
-                    'Cloudflare did not return a generated image.'
-                )
-
-            }
-
-            const generatedBuffer = Buffer.from(
-                result.result.image,
-                'base64'
-            )
-
-            if (!generatedBuffer.length) {
-
-                throw new Error(
-                    'Generated image is empty.'
-                )
-
-            }
-
-            // VALIDATE GENERATED IMAGE
-
-            await sharp(generatedBuffer).metadata()
-
-            console.log(
-                'FLUX image generation successful.'
-            )
-
-            return generatedBuffer
-
-        } catch (error) {
-
-            const retryable =
-                error.retryable === true ||
-                error.name === 'TypeError' ||
-                error.name === 'TimeoutError' ||
-                error.name === 'AbortError'
-
-            console.error(
-                `FLUX generation attempt ${attempt} failed:`,
-                error.message
-            )
-
-            if (
-                !retryable ||
-                attempt === MAX_GENERATION_RETRIES
-            ) {
-
-                throw new Error(
-                    `Image generation failed after ${attempt} attempt(s): ${error.message}`
-                )
-
-            }
-
-            const waitTime = attempt * 2000
-
-            console.log(
-                `Retrying FLUX generation in ${waitTime / 1000} seconds...`
-            )
-
-            await delay(waitTime)
-
-        }
-
+    if (!result?.result?.image) {
+        throw new Error(
+            'AI provider did not return a generated image.'
+        )
     }
 
-    throw new Error(
-        'Image generation failed.'
+    const generatedBuffer = Buffer.from(
+        result.result.image,
+        'base64'
     )
+
+    if (!generatedBuffer.length) {
+        throw new Error(
+            'Generated image is empty.'
+        )
+    }
+
+    // VALIDATE GENERATED IMAGE
+
+    await sharp(generatedBuffer).metadata()
+
+    console.log(
+        'Image generation successful.'
+    )
+
+    return generatedBuffer
 
 }
 
@@ -972,8 +862,7 @@ router.post(
 
             } = req.body
 
-            // NO SHARED CREATIVE PLAN.
-            // EACH IMAGE GETS ITS OWN PLAN DURING PROCESSING.
+            // EACH IMAGE GETS ITS OWN CREATIVE PLAN
 
             const batch = {
 

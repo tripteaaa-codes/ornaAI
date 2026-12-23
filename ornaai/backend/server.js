@@ -1,17 +1,82 @@
 import express from 'express'
 import cors from 'cors'
 import multer from 'multer'
-import dotenv from 'dotenv'
 import fs from 'fs'
 import sharp from 'sharp'
 import batchRouter from './agent/batchManager.js'
 import { createCreativePlan } from './agent/creativeAgent.js'
 import { reviewProduct } from './agent/productReview.js'
+import {
+    runAI,
+    getProviderHealth,
+    resetProviderHealth,
+    setProviderEnabled
+} from './agent/providerManager.js'
 import { randomUUID } from 'crypto'
 
-dotenv.config()
-
 const app = express()
+
+// IMAGE GENERATION THROUGH AI PROVIDER MANAGER
+
+async function generateCampaignImage(imagePath, prompt) {
+
+    const imageBuffer = await sharp(imagePath)
+        .resize(511, 511, {
+            fit: 'inside'
+        })
+        .jpeg()
+        .toBuffer()
+
+    const formData = new FormData()
+
+    formData.append('prompt', prompt)
+
+    formData.append(
+        'input_image_0',
+        new Blob([imageBuffer], {
+            type: 'image/jpeg'
+        }),
+        'jewellery.jpg'
+    )
+
+    formData.append('width', '576')
+    formData.append('height', '1024')
+
+    console.log(
+        'Sending image generation request through AI Provider Manager.'
+    )
+
+    const { result, provider } = await runAI('image', {
+        model: '@cf/black-forest-labs/flux-2-klein-4b',
+        formData,
+        timeout: 120000
+    })
+
+    if (!result?.result?.image) {
+        throw new Error(
+            'AI provider did not return a generated image.'
+        )
+    }
+
+    const generatedBuffer = Buffer.from(
+        result.result.image,
+        'base64'
+    )
+
+    if (!generatedBuffer.length) {
+        throw new Error('Generated image is empty.')
+    }
+
+    await sharp(generatedBuffer).metadata()
+
+    console.log(
+        `Image generated successfully using provider: ${provider}`
+    )
+
+    return generatedBuffer
+}
+
+// MIDDLEWARE
 
 app.use(cors({
     origin: 'http://localhost:5173'
@@ -23,6 +88,8 @@ app.use('/generated', express.static('generated'))
 app.use('/uploads', express.static('uploads'))
 
 app.use('/api/batches', batchRouter)
+
+// DIRECTORY SETUP
 
 fs.mkdirSync('uploads', { recursive: true })
 fs.mkdirSync('generated', { recursive: true })
@@ -39,7 +106,10 @@ if (!fs.existsSync(campaignsFile)) {
     fs.writeFileSync(campaignsFile, JSON.stringify([], null, 2))
 }
 
+// FILE UPLOAD CONFIGURATION
+
 const storage = multer.diskStorage({
+
     destination: (req, file, cb) => {
         cb(null, 'uploads/')
     },
@@ -48,16 +118,19 @@ const storage = multer.diskStorage({
         const filename = Date.now() + '-' + file.originalname
         cb(null, filename)
     }
+
 })
 
 const upload = multer({
-    storage: storage,
+
+    storage,
 
     limits: {
         fileSize: 10 * 1024 * 1024
     },
 
     fileFilter: (req, file, cb) => {
+
         const allowedTypes = [
             'image/jpeg',
             'image/png',
@@ -69,10 +142,15 @@ const upload = multer({
         } else {
             cb(new Error('Only JPG, PNG and WEBP images are allowed'))
         }
+
     }
+
 })
 
+// TRANSFORMATION INSTRUCTIONS
+
 const transformationInstructions = {
+
     'General': `
         Create a luxury jewellery campaign featuring the uploaded product
         on an elegant fashion model.
@@ -118,67 +196,242 @@ const transformationInstructions = {
         Preserve the jewellery structure, metal, settings and stone placement.
         Only change the requested gemstone colour.
     `
+
 }
 
+// ROOT ROUTE
+
 app.get('/', (req, res) => {
+
     res.json({
-        message: 'OranAI Backend is running',
+        message: 'OrnaAI Backend is running',
         status: 'online'
     })
+
 })
 
-app.get('/api/projects', async (req, res) => {
+// AI PROVIDER MANAGEMENT
+
+// GET ALL PROVIDER HEALTH
+
+app.get('/api/ai/providers', (req, res) => {
+
     try {
+
+        const providers = getProviderHealth()
+
+        res.json({
+
+            success: true,
+
+            total: providers.length,
+
+            providers
+
+        })
+
+    } catch (error) {
+
+        console.error(
+            'Provider Health Error:',
+            error
+        )
+
+        res.status(500).json({
+
+            success: false,
+
+            message: 'Unable to retrieve provider health.',
+
+            error: error.message
+
+        })
+
+    }
+
+})
+
+// RESET PROVIDER HEALTH
+
+app.post('/api/ai/providers/:name/reset', (req, res) => {
+
+    try {
+
+        const provider = resetProviderHealth(
+            req.params.name
+        )
+
+        res.json({
+
+            success: true,
+
+            message: 'Provider health reset successfully.',
+
+            provider
+
+        })
+
+    } catch (error) {
+
+        res.status(404).json({
+
+            success: false,
+
+            message: error.message
+
+        })
+
+    }
+
+})
+
+// ENABLE OR DISABLE PROVIDER
+
+app.patch('/api/ai/providers/:name/status', (req, res) => {
+
+    try {
+
+        const { enabled } = req.body
+
+        if (typeof enabled !== 'boolean') {
+
+            return res.status(400).json({
+
+                success: false,
+
+                message: 'Enabled must be true or false.'
+
+            })
+
+        }
+
+        const provider = setProviderEnabled(
+            req.params.name,
+            enabled
+        )
+
+        res.json({
+
+            success: true,
+
+            message: enabled
+                ? 'Provider enabled successfully.'
+                : 'Provider disabled successfully.',
+
+            provider
+
+        })
+
+    } catch (error) {
+
+        res.status(404).json({
+
+            success: false,
+
+            message: error.message
+
+        })
+
+    }
+
+})
+
+// GET PROJECTS
+
+app.get('/api/projects', async (req, res) => {
+
+    try {
+
         const projects = JSON.parse(
             await fs.promises.readFile(projectsFile, 'utf-8')
         )
 
         res.json({
+
             success: true,
+
             total: projects.length,
+
             projects
+
         })
 
     } catch (error) {
+
         res.status(500).json({
+
             success: false,
+
             message: 'Unable to retrieve projects.'
+
         })
+
     }
+
 })
 
+// UPLOAD JEWELLERY
+
 app.post('/api/upload', upload.single('jewellery'), (req, res) => {
+
     if (!req.file) {
+
         return res.status(400).json({
+
             success: false,
+
             message: 'Please upload a jewellery image'
+
         })
+
     }
 
     res.json({
+
         success: true,
+
         message: 'Jewellery image uploaded successfully',
+
         filename: req.file.filename,
+
         size: req.file.size,
+
         path: req.file.path
+
     })
+
 })
 
+// SINGLE IMAGE GENERATION
+
 app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
+
     try {
+
         if (!req.file) {
+
             return res.status(400).json({
+
                 success: false,
+
                 message: 'Please upload a jewellery image'
+
             })
+
         }
 
         const {
+
             transformation = 'General',
+
             category = 'Necklace',
+
             model = 'Luxury Model',
+
             background = 'Ivory Studio',
+
             outfit = 'Elegant'
+
         } = req.body
 
         const transformationPrompt =
@@ -186,9 +439,11 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
             transformationInstructions['General']
 
         const prompt = `
+
         Create a premium luxury jewellery campaign photograph.
 
         TRANSFORMATION:
+
         ${transformation}
 
         ${transformationPrompt}
@@ -202,6 +457,7 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
         Do not intentionally redesign or replace the jewellery.
 
         Preserve:
+
         - Original jewellery structure
         - Gemstone arrangement
         - Number of stones
@@ -215,69 +471,32 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
         CREATIVE SETTINGS:
 
         Jewellery Category: ${category}
+
         Model Style: ${model}
+
         Background: ${background}
+
         Outfit: ${outfit}
 
         PHOTOGRAPHY STYLE:
 
         Professional luxury fashion photography.
+
         Realistic lighting.
+
         Elegant composition.
+
         Premium jewellery advertising aesthetic.
+
         Detailed and photorealistic.
 
         Create a vertical 9:16 portrait composition.
+
         `
 
-        const imageBuffer = await sharp(req.file.path)
-            .resize(511, 511, {
-                fit: 'inside'
-            })
-            .jpeg()
-            .toBuffer()
-
-        const formData = new FormData()
-
-        formData.append('prompt', prompt)
-
-        formData.append(
-            'input_image_0',
-            new Blob([imageBuffer], {
-                type: 'image/jpeg'
-            }),
-            'jewellery.jpg'
-        )
-
-        formData.append('width', '576')
-        formData.append('height', '1024')
-
-        const response = await fetch(
-            `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
-            {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`
-                },
-                body: formData
-            }
-        )
-
-        const result = await response.json()
-
-        if (!response.ok || !result.success) {
-            console.error('Cloudflare Error:', result)
-
-            return res.status(500).json({
-                success: false,
-                message: 'AI image generation failed',
-                error: result.errors?.[0]?.message || 'Cloudflare API error'
-            })
-        }
-
-        const generatedImage = Buffer.from(
-            result.result.image,
-            'base64'
+        const generatedImage = await generateCampaignImage(
+            req.file.path,
+            prompt
         )
 
         const filename = `ornaai-${Date.now()}.png`
@@ -288,36 +507,63 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
         )
 
         res.json({
+
             success: true,
+
             message: 'AI image generated successfully',
+
             transformation,
+
             image: `http://localhost:5000/generated/${filename}`
+
         })
 
     } catch (error) {
-        console.error(error)
+
+        console.error(
+            'Image Generation Error:',
+            error
+        )
 
         res.status(500).json({
+
             success: false,
+
             message: 'Something went wrong during image generation',
+
             error: error.message
+
         })
+
     }
+
 })
+
+// CREATE PROJECT
 
 app.post(
     '/api/projects',
     upload.array('images', 20),
     async (req, res) => {
+
         try {
+
             const {
+
                 brandName,
+
                 contactName,
+
                 email,
+
                 phone,
+
                 transformation,
+
                 imageCount,
+
                 brief
+
             } = req.body
 
             if (
@@ -328,17 +574,27 @@ app.post(
                 !transformation ||
                 !brief
             ) {
+
                 return res.status(400).json({
+
                     success: false,
+
                     message: 'Please complete all required fields.'
+
                 })
+
             }
 
             if (!req.files || req.files.length === 0) {
+
                 return res.status(400).json({
+
                     success: false,
+
                     message: 'Please upload at least one jewellery image.'
+
                 })
+
             }
 
             const projects = JSON.parse(
@@ -346,11 +602,15 @@ app.post(
             )
 
             const project = {
+
                 id: randomUUID(),
 
                 brandName,
+
                 contactName,
+
                 email,
+
                 phone,
 
                 transformation,
@@ -360,14 +620,19 @@ app.post(
                 brief,
 
                 images: req.files.map(file => ({
+
                     filename: file.filename,
+
                     path: file.path,
+
                     size: file.size
+
                 })),
 
                 status: 'Pending Review',
 
                 createdAt: new Date().toISOString()
+
             }
 
             projects.push(project)
@@ -378,22 +643,35 @@ app.post(
             )
 
             res.status(201).json({
+
                 success: true,
+
                 message: 'Your project has been submitted successfully.',
+
                 project
+
             })
 
         } catch (error) {
+
             console.error(error)
 
             res.status(500).json({
+
                 success: false,
+
                 message: 'Unable to submit your project.',
+
                 error: error.message
+
             })
+
         }
+
     }
 )
+
+// AI CREATIVE PLAN
 
 app.post('/api/agent/plan', async (req, res) => {
 
@@ -405,17 +683,26 @@ app.post('/api/agent/plan', async (req, res) => {
 
     } catch (error) {
 
-        console.error('OrnaAI Agent Error:', error)
+        console.error(
+            'OrnaAI Agent Error:',
+            error
+        )
 
         res.status(500).json({
+
             success: false,
+
             message: 'The Creative Agent could not create a plan.',
+
             error: error.message
+
         })
 
     }
 
 })
+
+// AI AGENT EXECUTION
 
 app.post(
     '/api/agent/execute',
@@ -425,121 +712,96 @@ app.post(
         try {
 
             if (!req.file) {
+
                 return res.status(400).json({
+
                     success: false,
+
                     message: 'Please upload a jewellery image.'
+
                 })
+
             }
 
             const {
+
                 brandName,
+
                 transformation,
+
                 category,
+
                 model,
+
                 background,
+
                 outfit,
+
                 brief
+
             } = req.body
 
-            // STEP 1: Create the creative plan
+            // STEP 1: CREATE CREATIVE PLAN
 
             const agentResult = await createCreativePlan({
+
                 brandName,
+
                 transformation,
+
                 category,
+
                 model,
+
                 background,
+
                 outfit,
+
                 brief
+
             })
 
             const plan = agentResult.plan
 
-            // STEP 2: Prepare the original jewellery image
+            // STEP 2: GENERATE IMAGE THROUGH PROVIDER MANAGER
 
-            const imageBuffer = await sharp(req.file.path)
-                .resize(511, 511, {
-                    fit: 'inside'
-                })
-                .jpeg()
-                .toBuffer()
-
-            // STEP 3: Prepare the generation request
-
-            const formData = new FormData()
-
-            formData.append(
-                'prompt',
+            const generatedImage = await generateCampaignImage(
+                req.file.path,
                 plan.generationPrompt
-            )
-
-            formData.append(
-                'input_image_0',
-                new Blob([imageBuffer], {
-                    type: 'image/jpeg'
-                }),
-                'jewellery.jpg'
-            )
-
-            formData.append('width', '576')
-            formData.append('height', '1024')
-
-            // STEP 4: Execute the plan using FLUX
-
-            const response = await fetch(
-                `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
-                {
-                    method: 'POST',
-
-                    headers: {
-                        Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`
-                    },
-
-                    body: formData
-                }
-            )
-
-            const result = await response.json()
-
-            if (!response.ok || !result.success) {
-                throw new Error(
-                    result.errors?.[0]?.message ||
-                    'Image generation failed.'
-                )
-            }
-
-            // STEP 5: Save the generated image
-
-            const generatedImage = Buffer.from(
-                result.result.image,
-                'base64'
             )
 
             const filename = `ornaai-agent-${Date.now()}.png`
 
+            const generatedPath = `generated/${filename}`
+
             await fs.promises.writeFile(
-                `generated/${filename}`,
+                generatedPath,
                 generatedImage
             )
 
-            // STEP 7: Review the generated campaign
+            // STEP 3: QUALITY INSPECTION
 
             const reviewResult = await reviewProduct(
                 req.file.path,
-                `generated/${filename}`,
+                generatedPath,
                 transformation
             )
 
+            // STEP 4: CREATE CAMPAIGN
+
             const campaign = {
+
                 id: randomUUID(),
 
                 brandName: brandName || 'OrnaAI',
 
                 transformation,
 
-                originalImage: `http://localhost:5000/uploads/${req.file.filename}`,
+                originalImage:
+                    `http://localhost:5000/uploads/${req.file.filename}`,
 
-                generatedImage: `http://localhost:5000/generated/${filename}`,
+                generatedImage:
+                    `http://localhost:5000/generated/${filename}`,
 
                 creativePlan: plan,
 
@@ -548,6 +810,7 @@ app.post(
                 status: 'Pending Human Approval',
 
                 createdAt: new Date().toISOString()
+
             }
 
             const campaigns = JSON.parse(
@@ -561,14 +824,18 @@ app.post(
                 JSON.stringify(campaigns, null, 2)
             )
 
-            // STEP 6: Return the agent execution result
+            // STEP 5: RETURN RESULT
 
             res.json({
+
                 success: true,
+
                 agent: 'OrnaAI Creative Director',
+
                 status: 'Campaign generated successfully',
 
                 campaignId: campaign.id,
+
                 campaignStatus: campaign.status,
 
                 creativePlan: plan,
@@ -576,17 +843,26 @@ app.post(
                 qualityReview: reviewResult.review,
 
                 originalImage: campaign.originalImage,
+
                 generatedImage: campaign.generatedImage
+
             })
 
         } catch (error) {
 
-            console.error('Agent Execution Error:', error)
+            console.error(
+                'Agent Execution Error:',
+                error
+            )
 
             res.status(500).json({
+
                 success: false,
+
                 message: 'OrnaAI could not complete the campaign.',
+
                 error: error.message
+
             })
 
         }
@@ -594,39 +870,65 @@ app.post(
     }
 )
 
+// GET CAMPAIGNS
+
 app.get('/api/campaigns', async (req, res) => {
+
     try {
+
         const campaigns = JSON.parse(
             await fs.promises.readFile(campaignsFile, 'utf8')
         )
 
         res.json({
+
             success: true,
+
             total: campaigns.length,
+
             campaigns
+
         })
 
     } catch (error) {
-        console.error('Campaign Retrieval Error:', error)
+
+        console.error(
+            'Campaign Retrieval Error:',
+            error
+        )
 
         res.status(500).json({
+
             success: false,
+
             message: 'Unable to retrieve campaigns.',
+
             error: error.message
+
         })
+
     }
+
 })
 
+// UPDATE CAMPAIGN STATUS
 
 app.patch('/api/campaigns/:id/status', async (req, res) => {
+
     try {
+
         const { status } = req.body
 
         if (!['Approved', 'Rejected'].includes(status)) {
+
             return res.status(400).json({
+
                 success: false,
+
                 message: 'Invalid campaign status.'
+
             })
+
         }
 
         const campaigns = JSON.parse(
@@ -638,10 +940,15 @@ app.patch('/api/campaigns/:id/status', async (req, res) => {
         )
 
         if (campaignIndex === -1) {
+
             return res.status(404).json({
+
                 success: false,
+
                 message: 'Campaign not found.'
+
             })
+
         }
 
         campaigns[campaignIndex].status = status
@@ -655,31 +962,60 @@ app.patch('/api/campaigns/:id/status', async (req, res) => {
         )
 
         res.json({
+
             success: true,
+
             message: `Campaign ${status.toLowerCase()} successfully.`,
+
             campaign: campaigns[campaignIndex]
+
         })
 
     } catch (error) {
-        console.error('Campaign Update Error:', error)
+
+        console.error(
+            'Campaign Update Error:',
+            error
+        )
 
         res.status(500).json({
+
             success: false,
+
             message: 'Unable to update campaign status.',
+
             error: error.message
+
         })
+
     }
+
 })
 
+// GLOBAL ERROR HANDLER
+
 app.use((err, req, res, next) => {
+
+    console.error('Server Error:', err)
+
     res.status(400).json({
+
         success: false,
+
         message: err.message
+
     })
+
 })
+
+// START SERVER
 
 const PORT = process.env.PORT || 5000
 
 app.listen(PORT, () => {
-    console.log(`OrnaAI Backend running on http://localhost:${PORT}`)
+
+    console.log(
+        `OrnaAI Backend running on http://localhost:${PORT}`
+    )
+
 })

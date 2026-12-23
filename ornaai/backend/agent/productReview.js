@@ -1,16 +1,12 @@
 import sharp from 'sharp'
 import dotenv from 'dotenv'
+import './cloudflareProvider.js'
+import { runAI } from './providerManager.js'
 
 dotenv.config()
 
-const MODEL_URL = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`
-
-const MAX_RETRIES = 3
+const MODEL = '@cf/meta/llama-3.2-11b-vision-instruct'
 const REQUEST_TIMEOUT = 60000
-
-function delay(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms))
-}
 
 function createFallbackReview(aiResponse = '') {
     return {
@@ -28,12 +24,12 @@ function createFallbackReview(aiResponse = '') {
         feedback: aiResponse
             ? `Manual inspection required. AI observation: ${aiResponse.slice(0, 1000)}`
             : 'Manual product inspection is required.',
-        revisionInstructions: 'A human reviewer must inspect the original and generated images.'
+        revisionInstructions:
+            'A human reviewer must inspect the original and generated images.'
     }
 }
 
 function extractJson(response) {
-
     const cleaned = response
         .replace(/```json/gi, '')
         .replace(/```/g, '')
@@ -50,7 +46,6 @@ function extractJson(response) {
 }
 
 function validateReview(data) {
-
     const decisions = [
         'APPROVE',
         'REVISION_REQUIRED',
@@ -160,114 +155,12 @@ function validateReview(data) {
     return data
 }
 
-async function requestInspection(payload) {
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-
-        try {
-
-            console.log(
-                `Quality inspection API attempt ${attempt}/${MAX_RETRIES}`
-            )
-
-            const response = await fetch(
-                MODEL_URL,
-                {
-                    method: 'POST',
-
-                    headers: {
-                        Authorization:
-                            `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
-                        'Content-Type': 'application/json'
-                    },
-
-                    body: JSON.stringify(payload),
-
-                    signal: AbortSignal.timeout(REQUEST_TIMEOUT)
-                }
-            )
-
-            const responseText = await response.text()
-
-            let result
-
-            try {
-                result = JSON.parse(responseText)
-            } catch {
-                throw new Error('Cloudflare returned an invalid response.')
-            }
-
-            if (!response.ok || !result.success) {
-
-                const errorMessage =
-                    result.errors?.[0]?.message ||
-                    `Cloudflare API returned HTTP ${response.status}.`
-
-                const retryable =
-                    response.status === 408 ||
-                    response.status === 429 ||
-                    response.status >= 500
-
-                if (!retryable) {
-                    throw new Error(errorMessage)
-                }
-
-                throw Object.assign(
-                    new Error(errorMessage),
-                    { retryable: true }
-                )
-            }
-
-            const aiResponse = result.result?.response
-
-            if (!aiResponse || typeof aiResponse !== 'string') {
-                throw new Error('The inspection model returned an empty response.')
-            }
-
-            return aiResponse
-
-        } catch (error) {
-
-            const retryable =
-                error.retryable === true ||
-                error.name === 'TypeError' ||
-                error.name === 'TimeoutError' ||
-                error.name === 'AbortError'
-
-            console.error(
-                `Quality inspection attempt ${attempt} failed:`,
-                error.message
-            )
-
-            if (!retryable || attempt === MAX_RETRIES) {
-                throw error
-            }
-
-            const waitTime = attempt * 2000
-
-            console.log(
-                `Retrying quality inspection in ${waitTime / 1000} seconds...`
-            )
-
-            await delay(waitTime)
-        }
-    }
-
-    throw new Error('Quality inspection failed.')
-}
-
 export async function reviewProduct(
     originalPath,
     generatedPath,
     transformation
 ) {
-
-    if (
-        !process.env.CLOUDFLARE_ACCOUNT_ID ||
-        !process.env.CLOUDFLARE_API_TOKEN
-    ) {
-        throw new Error('Cloudflare credentials are missing.')
-    }
+    // PREPARE ORIGINAL IMAGE
 
     const originalImage = await sharp(originalPath)
         .resize(700, 700, {
@@ -277,6 +170,8 @@ export async function reviewProduct(
         .jpeg()
         .toBuffer()
 
+    // PREPARE GENERATED IMAGE
+
     const generatedImage = await sharp(generatedPath)
         .resize(700, 700, {
             fit: 'contain',
@@ -284,6 +179,8 @@ export async function reviewProduct(
         })
         .jpeg()
         .toBuffer()
+
+    // ORIGINAL IMAGE LABEL
 
     const originalLabel = Buffer.from(`
         <svg width="700" height="60">
@@ -297,6 +194,8 @@ export async function reviewProduct(
         </svg>
     `)
 
+    // GENERATED IMAGE LABEL
+
     const generatedLabel = Buffer.from(`
         <svg width="700" height="60">
             <rect width="700" height="60" fill="white"/>
@@ -308,6 +207,8 @@ export async function reviewProduct(
             </text>
         </svg>
     `)
+
+    // CREATE SIDE-BY-SIDE COMPARISON
 
     const comparisonImage = await sharp({
         create: {
@@ -344,6 +245,8 @@ export async function reviewProduct(
 
     const imageBase64 =
         `data:image/jpeg;base64,${comparisonImage.toString('base64')}`
+
+    // QUALITY INSPECTION PROMPT
 
     const prompt = `
 You are OrnaAI's professional Jewellery Quality Inspector.
@@ -453,32 +356,71 @@ Allowed decisions:
 APPROVE, REVISION_REQUIRED, HUMAN_REVIEW
 `
 
-    const aiResponse = await requestInspection({
-        messages: [
-            {
-                role: 'user',
-                content: prompt
-            }
-        ],
-        image: imageBase64,
-        max_tokens: 1200,
-        temperature: 0
+    // CALL AI THROUGH PROVIDER MANAGER
+
+    const { result, provider } = await runAI('vision', {
+        model: MODEL,
+        timeout: REQUEST_TIMEOUT,
+
+        payload: {
+            messages: [
+                {
+                    role: 'user',
+                    content: [
+                        {
+                            type: 'text',
+                            text: prompt
+                        },
+                        {
+                            type: 'image_url',
+                            image_url: {
+                                url: imageBase64
+                            }
+                        }
+                    ]
+                }
+            ],
+
+            max_tokens: 1200,
+            temperature: 0
+        }
     })
+
+    console.log(`Quality inspection provider: ${provider}`)
+
+    // EXTRACT AI RESPONSE
+
+    const aiResponse =
+        result.result?.response ||
+        result.result?.description ||
+        result.result?.choices?.[0]?.message?.content ||
+        result.response
+
+    if (!aiResponse || typeof aiResponse !== 'string') {
+        console.error(
+            'Unexpected quality inspection response:',
+            JSON.stringify(result).slice(0, 1500)
+        )
+
+        throw new Error(
+            'The inspection model returned an empty or unexpected response.'
+        )
+    }
 
     console.log('\n========== ORNA AI RAW RESPONSE ==========\n')
     console.log(aiResponse)
     console.log('\n==========================================\n')
 
+    // PARSE AND VALIDATE REVIEW
+
     let review
 
     try {
-
         const extractedJson = extractJson(aiResponse)
 
         review = validateReview(extractedJson)
 
     } catch (error) {
-
         console.error(
             'OrnaAI Inspection Parsing Error:',
             error.message
@@ -492,6 +434,7 @@ APPROVE, REVISION_REQUIRED, HUMAN_REVIEW
     return {
         success: true,
         reviewer: 'OrnaAI Product Quality Inspector',
+        provider,
         review
     }
 }

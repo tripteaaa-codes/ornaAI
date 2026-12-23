@@ -1,3 +1,6 @@
+import './registerProviders.js'
+import { runAI } from './providerManager.js'
+
 const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 
 const transformations = [
@@ -77,104 +80,90 @@ ${project.brief}
 Create a professional creative direction for this project.
 `
 
-    const response = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/${MODEL}`,
-        {
-            method: 'POST',
+    const { result, provider } = await runAI('text', {
+        model: MODEL,
 
-            headers: {
-                Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
-                'Content-Type': 'application/json'
+        payload: {
+            messages: [
+                {
+                    role: 'system',
+                    content: systemPrompt
+                },
+                {
+                    role: 'user',
+                    content: userPrompt
+                }
+            ],
+
+            response_format: {
+                type: 'json_schema',
+                json_schema: {
+                    name: 'creative_plan',
+                    strict: true,
+                    schema: {
+                        type: 'object',
+                        properties: {
+                            campaignTitle: {
+                                type: 'string'
+                            },
+                            concept: {
+                                type: 'string'
+                            },
+                            modelDirection: {
+                                type: 'string'
+                            },
+                            outfitDirection: {
+                                type: 'string'
+                            },
+                            backgroundDirection: {
+                                type: 'string'
+                            },
+                            lightingDirection: {
+                                type: 'string'
+                            },
+                            composition: {
+                                type: 'string'
+                            },
+                            jewelleryPreservation: {
+                                type: 'string'
+                            },
+                            generationPrompt: {
+                                type: 'string'
+                            },
+                            reviewChecklist: {
+                                type: 'array',
+                                items: {
+                                    type: 'string'
+                                }
+                            }
+                        },
+                        required: [
+                            'campaignTitle',
+                            'concept',
+                            'modelDirection',
+                            'outfitDirection',
+                            'backgroundDirection',
+                            'lightingDirection',
+                            'composition',
+                            'jewelleryPreservation',
+                            'generationPrompt',
+                            'reviewChecklist'
+                        ],
+                        additionalProperties: false
+                    }
+                }
             },
 
-            body: JSON.stringify({
-                messages: [
-                    {
-                        role: 'system',
-                        content: systemPrompt
-                    },
-                    {
-                        role: 'user',
-                        content: userPrompt
-                    }
-                ],
-
-                response_format: {
-                    type: 'json_schema',
-                    json_schema: {
-                        name: 'creative_plan',
-                        strict: true,
-                        schema: {
-                            type: 'object',
-                            properties: {
-                                campaignTitle: {
-                                    type: 'string'
-                                },
-                                concept: {
-                                    type: 'string'
-                                },
-                                modelDirection: {
-                                    type: 'string'
-                                },
-                                outfitDirection: {
-                                    type: 'string'
-                                },
-                                backgroundDirection: {
-                                    type: 'string'
-                                },
-                                lightingDirection: {
-                                    type: 'string'
-                                },
-                                composition: {
-                                    type: 'string'
-                                },
-                                jewelleryPreservation: {
-                                    type: 'string'
-                                },
-                                generationPrompt: {
-                                    type: 'string'
-                                },
-                                reviewChecklist: {
-                                    type: 'array',
-                                    items: {
-                                        type: 'string'
-                                    }
-                                }
-                            },
-                            required: [
-                                'campaignTitle',
-                                'concept',
-                                'modelDirection',
-                                'outfitDirection',
-                                'backgroundDirection',
-                                'lightingDirection',
-                                'composition',
-                                'jewelleryPreservation',
-                                'generationPrompt',
-                                'reviewChecklist'
-                            ],
-                            additionalProperties: false
-                        }
-                    }
-                },
-
-                max_tokens: 1500,
-                temperature: 0.4
-            })
+            max_tokens: 1500,
+            temperature: 0.4
         }
-    )
+    })
 
-    const result = await response.json()
+    const content = result.result?.response
 
-    if (!response.ok || !result.success) {
-        console.error('Cloudflare Agent Error:', result)
-
-        throw new Error(
-            result.errors?.[0]?.message || 'Creative Agent failed.'
-        )
+    if (!content) {
+        throw new Error('Creative Agent returned an empty response.')
     }
-
-    const content = result.result.response
 
     const plan = typeof content === 'string'
         ? JSON.parse(content)
@@ -183,6 +172,7 @@ Create a professional creative direction for this project.
     return {
         success: true,
         agent: 'OrnaAI Creative Director',
+        provider,
         status: 'Creative plan generated',
         plan
     }
