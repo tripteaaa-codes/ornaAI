@@ -993,3 +993,133 @@
     opacity: 0.6;
     cursor: not-allowed;
 }
+
+.agency-auth-screen {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 30px;
+    background: #f7f5f0;
+    font-family: Arial, sans-serif;
+}
+
+.agency-auth-card {
+    width: 100%;
+    max-width: 430px;
+    padding: 45px;
+    background: #fff;
+    border: 1px solid #e9dfd1;
+    border-radius: 12px;
+    box-shadow: 0 15px 45px rgba(48, 39, 31, 0.08);
+}
+
+.agency-auth-brand {
+    margin: 0 0 25px;
+    color: #30271f;
+    font-size: 34px;
+    letter-spacing: -2px;
+}
+
+.agency-auth-brand span {
+    color: #b18a55;
+}
+
+.agency-auth-eyebrow {
+    color: #a1845c;
+    font-size: 10px;
+    letter-spacing: 2px;
+    font-weight: 700;
+}
+
+.agency-auth-card h1 {
+    margin: 15px 0 10px;
+    color: #30271f;
+    font-size: 28px;
+}
+
+.agency-auth-description {
+    color: #82786e;
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.agency-auth-card label {
+    display: block;
+    margin: 22px 0 8px;
+    color: #493c30;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.agency-auth-card input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 13px 14px;
+    border: 1px solid #e3d9cc;
+    border-radius: 6px;
+    outline: none;
+    font-size: 14px;
+}
+
+.agency-auth-card input:focus {
+    border-color: #b18a55;
+}
+
+.agency-auth-card button {
+    width: 100%;
+    margin-top: 25px;
+    padding: 14px;
+    border: none;
+    border-radius: 6px;
+    background: #30271f;
+    color: white;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.agency-auth-card button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.agency-auth-error {
+    margin-top: 15px;
+    padding: 12px;
+    border-radius: 5px;
+    background: #fff0ed;
+    color: #b43d32;
+    font-size: 13px;
+}
+
+.dashboard-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.agency-logout-button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    border: 1px solid #e3d9cc;
+    border-radius: 6px;
+    background: white;
+    color: #493c30;
+    cursor: pointer;
+}
+
+.agency-logout-button:hover {
+    background: #f4eee6;
+}
+
+@media (max-width: 600px) {
+    .agency-auth-card {
+        padding: 30px 22px;
+    }
+
+    .dashboard-header-actions {
+        flex-wrap: wrap;
+    }
+}

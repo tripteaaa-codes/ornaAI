@@ -18,7 +18,8 @@ import {
     Filter,
     Gem,
     Palette,
-    Download
+    Download,
+    LogOut
 } from 'lucide-react'
 
 import './AgencyDashboard.css'
@@ -26,10 +27,16 @@ import './AgencyDashboard.css'
 const API = 'http://localhost:5000'
 
 function AgencyDashboard() {
-
     const [projects, setProjects] = useState([])
     const [campaigns, setCampaigns] = useState([])
     const [loading, setLoading] = useState(true)
+
+    const [user, setUser] = useState(null)
+    const [checkingAuth, setCheckingAuth] = useState(true)
+    const [email, setEmail] = useState('')
+    const [password, setPassword] = useState('')
+    const [loginLoading, setLoginLoading] = useState(false)
+    const [loginError, setLoginError] = useState('')
 
     const [error, setError] = useState('')
     const [updating, setUpdating] = useState(null)
@@ -40,47 +47,148 @@ function AgencyDashboard() {
 
     const [expandedCampaign, setExpandedCampaign] = useState(null)
 
+    // FETCH DASHBOARD DATA
+
     const fetchDashboard = async () => {
-
         try {
-
             setLoading(true)
             setError('')
 
             const [projectResponse, campaignResponse] =
                 await Promise.all([
-                    fetch(`${API}/api/projects`),
-                    fetch(`${API}/api/campaigns`)
+                    fetch(`${API}/api/projects`, {
+                        credentials: 'include'
+                    }),
+                    fetch(`${API}/api/campaigns`, {
+                        credentials: 'include'
+                    })
                 ])
 
             const projectResult = await projectResponse.json()
             const campaignResult = await campaignResponse.json()
 
             if (!projectResponse.ok || !projectResult.success) {
-                throw new Error('Unable to fetch projects.')
+                throw new Error(
+                    projectResult.message || 'Unable to fetch projects.'
+                )
             }
 
             if (!campaignResponse.ok || !campaignResult.success) {
-                throw new Error('Unable to fetch campaigns.')
+                throw new Error(
+                    campaignResult.message || 'Unable to fetch campaigns.'
+                )
             }
 
             setProjects(projectResult.projects || [])
             setCampaigns(campaignResult.campaigns || [])
-
         } catch (error) {
-
             setError(error.message)
-
         } finally {
-
             setLoading(false)
-
         }
     }
 
+    // CHECK EXISTING LOGIN SESSION
+
     useEffect(() => {
-        fetchDashboard()
+        let active = true
+
+        const checkSession = async () => {
+            try {
+                const response = await fetch(`${API}/api/auth/me`, {
+                    credentials: 'include'
+                })
+
+                if (!response.ok) {
+                    if (active) setUser(null)
+                    return
+                }
+
+                const result = await response.json()
+
+                if (active && result.success) {
+                    setUser(result.user)
+                }
+            } catch (error) {
+                if (active) setUser(null)
+            } finally {
+                if (active) setCheckingAuth(false)
+            }
+        }
+
+        checkSession()
+
+        return () => {
+            active = false
+        }
     }, [])
+
+    // LOAD DASHBOARD AFTER LOGIN
+
+    useEffect(() => {
+        if (user) {
+            fetchDashboard()
+        }
+    }, [user])
+
+    // LOGIN
+
+    const handleLogin = async (event) => {
+        event.preventDefault()
+
+        setLoginLoading(true)
+        setLoginError('')
+
+        try {
+            const response = await fetch(`${API}/api/auth/login`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    email,
+                    password
+                })
+            })
+
+            const result = await response.json()
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.message || 'Login failed.')
+            }
+
+            setUser(result.user)
+            setPassword('')
+        } catch (error) {
+            setLoginError(error.message)
+        } finally {
+            setLoginLoading(false)
+        }
+    }
+
+    // LOGOUT
+
+    const handleLogout = async () => {
+        try {
+            await fetch(`${API}/api/auth/logout`, {
+                method: 'POST',
+                credentials: 'include'
+            })
+        } catch (error) {
+            console.error('Logout error:', error)
+        } finally {
+            setUser(null)
+            setProjects([])
+            setCampaigns([])
+            setPassword('')
+            setSearch('')
+            setError('')
+            setExpandedCampaign(null)
+        }
+    }
+
+    // NAVBAR SEARCH
 
     useEffect(() => {
         const handleNavbarSearch = (event) => {
@@ -102,16 +210,17 @@ function AgencyDashboard() {
         }
     }, [])
 
+    // UPDATE CAMPAIGN STATUS
+
     const updateCampaignStatus = async (id, status) => {
-
         try {
-
             setUpdating(id)
 
             const response = await fetch(
                 `${API}/api/campaigns/${id}/status`,
                 {
                     method: 'PATCH',
+                    credentials: 'include',
                     headers: {
                         'Content-Type': 'application/json'
                     },
@@ -134,24 +243,24 @@ function AgencyDashboard() {
                         : campaign
                 )
             )
-
         } catch (error) {
-
             alert(error.message)
-
         } finally {
-
             setUpdating(null)
-
         }
     }
+
+    // DOWNLOAD BATCH
 
     const downloadBatch = async (project) => {
         try {
             setDownloading(project.id)
 
             const response = await fetch(
-                `${API}/api/batches/${project.batchId}/download`
+                `${API}/api/batches/${project.batchId}/download`,
+                {
+                    credentials: 'include'
+                }
             )
 
             if (!response.ok) {
@@ -171,10 +280,8 @@ function AgencyDashboard() {
             link.remove()
 
             window.URL.revokeObjectURL(url)
-
         } catch (error) {
             alert(error.message)
-
         } finally {
             setDownloading(null)
         }
@@ -235,7 +342,6 @@ function AgencyDashboard() {
 
     const filteredCampaigns = campaigns
         .filter(campaign => {
-
             const title =
                 campaign.creativePlan?.campaignTitle || ''
 
@@ -278,7 +384,6 @@ function AgencyDashboard() {
     // QUALITY REPORT VALIDATION
 
     const getQualityReport = review => {
-
         if (!review || typeof review.score !== 'number') {
             return false
         }
@@ -297,8 +402,9 @@ function AgencyDashboard() {
         return true
     }
 
-    const formatDate = date => {
+    // FORMAT DATE
 
+    const formatDate = date => {
         if (!date) return 'Date unavailable'
 
         return new Date(date).toLocaleDateString('en-IN', {
@@ -308,15 +414,108 @@ function AgencyDashboard() {
         })
     }
 
-    const toggleCampaignDetails = id => {
+    // TOGGLE CAMPAIGN DETAILS
 
+    const toggleCampaignDetails = id => {
         setExpandedCampaign(previous =>
             previous === id ? null : id
         )
     }
 
-    return (
+    // AUTHENTICATION LOADING SCREEN
 
+    if (checkingAuth) {
+        return (
+            <div className="agency-auth-screen">
+                <div className="agency-auth-card">
+                    <h2 className="agency-auth-brand">
+                        orna<span>ai.</span>
+                    </h2>
+
+                    <p>Verifying agency session...</p>
+                </div>
+            </div>
+        )
+    }
+
+    // LOGIN SCREEN
+
+    if (!user) {
+        return (
+            <div className="agency-auth-screen">
+                <form
+                    className="agency-auth-card"
+                    onSubmit={handleLogin}
+                >
+                    <h2 className="agency-auth-brand">
+                        orna<span>ai.</span>
+                    </h2>
+
+                    <p className="agency-auth-eyebrow">
+                        CREATIVE AGENCY / SECURE ACCESS
+                    </p>
+
+                    <h1>Agency Sign In</h1>
+
+                    <p className="agency-auth-description">
+                        Sign in to manage your jewellery campaigns
+                        and creative projects.
+                    </p>
+
+                    <label htmlFor="agency-email">
+                        Email Address
+                    </label>
+
+                    <input
+                        id="agency-email"
+                        type="email"
+                        placeholder="Enter your email"
+                        value={email}
+                        onChange={event =>
+                            setEmail(event.target.value)
+                        }
+                        autoComplete="username"
+                        required
+                    />
+
+                    <label htmlFor="agency-password">
+                        Password
+                    </label>
+
+                    <input
+                        id="agency-password"
+                        type="password"
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={event =>
+                            setPassword(event.target.value)
+                        }
+                        autoComplete="current-password"
+                        required
+                    />
+
+                    {loginError && (
+                        <div className="agency-auth-error">
+                            {loginError}
+                        </div>
+                    )}
+
+                    <button
+                        type="submit"
+                        disabled={loginLoading}
+                    >
+                        {loginLoading
+                            ? 'Signing in...'
+                            : 'Sign In'}
+                    </button>
+                </form>
+            </div>
+        )
+    }
+
+    // AGENCY DASHBOARD
+
+    return (
         <div className="agency-dashboard">
 
             {/* SIDEBAR */}
@@ -324,17 +523,14 @@ function AgencyDashboard() {
             <aside className="dashboard-sidebar">
 
                 <div className="dashboard-logo">
-
                     <h2>
                         orna<span>ai.</span>
                     </h2>
 
                     <p>CREATIVE AGENCY</p>
-
                 </div>
 
                 <nav>
-
                     <a className="active" href="#overview">
                         <LayoutDashboard size={19} />
                         Overview
@@ -354,17 +550,14 @@ function AgencyDashboard() {
                         <ShieldCheck size={19} />
                         Quality Inspection
                     </a>
-
                 </nav>
 
                 <div className="sidebar-bottom">
-
                     <p>POWERED BY AI</p>
 
                     <h4>OrnaAI Creative Director</h4>
 
                     <span>Agency workspace</span>
-
                 </div>
 
             </aside>
@@ -378,7 +571,6 @@ function AgencyDashboard() {
                 <header className="dashboard-header">
 
                     <div>
-
                         <p className="dashboard-eyebrow">
                             ORNAAI / WORKSPACE
                         </p>
@@ -388,29 +580,36 @@ function AgencyDashboard() {
                         <p>
                             Manage your jewellery campaigns and creative projects.
                         </p>
-
                     </div>
 
-                    <button
-                        className="refresh-button"
-                        onClick={fetchDashboard}
-                        disabled={loading}
-                    >
+                    <div className="dashboard-header-actions">
 
-                        <RefreshCw size={16} />
+                        <button
+                            className="refresh-button"
+                            onClick={fetchDashboard}
+                            disabled={loading}
+                        >
+                            <RefreshCw size={16} />
 
-                        {loading ? 'Loading...' : 'Refresh'}
+                            {loading ? 'Loading...' : 'Refresh'}
+                        </button>
 
-                    </button>
+                        <button
+                            className="agency-logout-button"
+                            onClick={handleLogout}
+                        >
+                            <LogOut size={16} />
+                            Logout
+                        </button>
+
+                    </div>
 
                 </header>
 
                 {/* WELCOME */}
 
                 <section className="dashboard-welcome">
-
                     <div>
-
                         <p>YOUR CREATIVE WORKSPACE</p>
 
                         <h2>
@@ -422,33 +621,25 @@ function AgencyDashboard() {
                         <span>
                             Create, manage and deliver premium jewellery campaigns.
                         </span>
-
                     </div>
 
                     <Sparkles size={75} strokeWidth={1} />
-
                 </section>
 
                 {error && (
-
                     <div className="dashboard-error">
                         {error}
                     </div>
-
                 )}
 
                 {/* STATISTICS */}
 
                 <section className="dashboard-stats">
-
                     {stats.map((stat, index) => {
-
                         const Icon = stat.icon
 
                         return (
-
                             <div className="stat-card" key={index}>
-
                                 <div className="stat-icon">
                                     <Icon size={21} />
                                 </div>
@@ -456,12 +647,9 @@ function AgencyDashboard() {
                                 <p>{stat.title}</p>
 
                                 <h2>{stat.value}</h2>
-
                             </div>
-
                         )
                     })}
-
                 </section>
 
                 {/* CLIENT PROJECTS */}
@@ -470,35 +658,25 @@ function AgencyDashboard() {
                     className="projects-section"
                     id="projects"
                 >
-
                     <div className="projects-heading">
-
                         <div>
-
                             <p>PROJECT MANAGEMENT</p>
-
                             <h2>Recent Projects</h2>
-
                         </div>
 
                         <span>
                             {projects.length} PROJECTS
                         </span>
-
                     </div>
 
                     {loading && projects.length === 0 && (
-
                         <div className="dashboard-empty">
                             Loading projects...
                         </div>
-
                     )}
 
                     {!loading && projects.length === 0 && (
-
                         <div className="dashboard-empty">
-
                             <FolderOpen size={38} />
 
                             <h3>No projects yet</h3>
@@ -507,24 +685,17 @@ function AgencyDashboard() {
                                 Client submissions will appear here when
                                 they submit their jewellery campaigns.
                             </p>
-
                         </div>
-
                     )}
 
                     {projects.length > 0 && (
-
                         <div className="project-list">
-
                             {projects.map(project => (
-
                                 <div
                                     className="project-card"
                                     key={project.id}
                                 >
-
                                     <div>
-
                                         <h3>{project.brandName}</h3>
 
                                         <p>{project.contactName}</p>
@@ -532,11 +703,9 @@ function AgencyDashboard() {
                                         <span>
                                             {project.transformation}
                                         </span>
-
                                     </div>
 
                                     <div className="project-actions">
-
                                         <div className="project-status">
                                             {project.status}
                                         </div>
@@ -544,8 +713,12 @@ function AgencyDashboard() {
                                         {project.batchId && (
                                             <button
                                                 className="download-batch-btn"
-                                                onClick={() => downloadBatch(project)}
-                                                disabled={downloading === project.id}
+                                                onClick={() =>
+                                                    downloadBatch(project)
+                                                }
+                                                disabled={
+                                                    downloading === project.id
+                                                }
                                             >
                                                 <Download size={16} />
 
@@ -554,17 +727,11 @@ function AgencyDashboard() {
                                                     : 'Download Images'}
                                             </button>
                                         )}
-
                                     </div>
-
                                 </div>
-
                             ))}
-
                         </div>
-
                     )}
-
                 </section>
 
                 {/* CAMPAIGN MANAGEMENT */}
@@ -573,27 +740,20 @@ function AgencyDashboard() {
                     className="campaigns-section"
                     id="campaigns"
                 >
-
                     <div className="projects-heading">
-
                         <div>
-
                             <p>AI CREATIVE PRODUCTION</p>
-
                             <h2>Campaign Management</h2>
-
                         </div>
 
                         <span>
                             {campaigns.length} CAMPAIGNS
                         </span>
-
                     </div>
 
                     {/* CAMPAIGN STATUS OVERVIEW */}
 
                     <div className="campaign-overview">
-
                         <div>
                             <Clock size={19} />
                             <span>Pending</span>
@@ -611,15 +771,12 @@ function AgencyDashboard() {
                             <span>Rejected</span>
                             <strong>{rejected}</strong>
                         </div>
-
                     </div>
 
                     {/* SEARCH AND FILTERS */}
 
                     <div className="campaign-toolbar">
-
                         <div className="campaign-search">
-
                             <Search size={18} />
 
                             <input
@@ -630,11 +787,9 @@ function AgencyDashboard() {
                                     setSearch(event.target.value)
                                 }
                             />
-
                         </div>
 
                         <div className="campaign-filter">
-
                             <Filter size={17} />
 
                             <select
@@ -643,7 +798,6 @@ function AgencyDashboard() {
                                     setStatusFilter(event.target.value)
                                 }
                             >
-
                                 <option value="All">
                                     All Statuses
                                 </option>
@@ -659,13 +813,10 @@ function AgencyDashboard() {
                                 <option value="Rejected">
                                     Rejected
                                 </option>
-
                             </select>
-
                         </div>
 
                         <div className="campaign-filter">
-
                             <Gem size={17} />
 
                             <select
@@ -674,9 +825,7 @@ function AgencyDashboard() {
                                     setCategoryFilter(event.target.value)
                                 }
                             >
-
                                 {categories.map(category => (
-
                                     <option
                                         key={category}
                                         value={category}
@@ -685,33 +834,23 @@ function AgencyDashboard() {
                                             ? 'All Categories'
                                             : category}
                                     </option>
-
                                 ))}
-
                             </select>
-
                         </div>
-
                     </div>
 
                     <div className="campaign-results">
-
                         Showing {filteredCampaigns.length} of {campaigns.length} campaigns
-
                     </div>
 
                     {loading && campaigns.length === 0 && (
-
                         <div className="dashboard-empty">
                             Loading campaigns...
                         </div>
-
                     )}
 
                     {!loading && campaigns.length === 0 && (
-
                         <div className="dashboard-empty">
-
                             <Sparkles size={38} />
 
                             <h3>No campaigns generated yet</h3>
@@ -720,17 +859,13 @@ function AgencyDashboard() {
                                 Your AI-generated jewellery campaigns
                                 will appear here after production.
                             </p>
-
                         </div>
-
                     )}
 
                     {!loading &&
                         campaigns.length > 0 &&
                         filteredCampaigns.length === 0 && (
-
                             <div className="dashboard-empty">
-
                                 <Search size={35} />
 
                                 <h3>No matching campaigns</h3>
@@ -738,17 +873,13 @@ function AgencyDashboard() {
                                 <p>
                                     Try changing your search or filters.
                                 </p>
-
                             </div>
-
                         )}
 
                     {/* CAMPAIGN LIST */}
 
                     <div className="campaign-list">
-
                         {filteredCampaigns.map(campaign => {
-
                             const review =
                                 campaign.qualityReview || {}
 
@@ -762,7 +893,6 @@ function AgencyDashboard() {
                                 campaign.creativePlan || {}
 
                             return (
-
                                 <article
                                     className="campaign-card"
                                     key={campaign.id}
@@ -771,9 +901,7 @@ function AgencyDashboard() {
                                     {/* CAMPAIGN HEADER */}
 
                                     <div className="campaign-top">
-
                                         <div>
-
                                             <p className="campaign-label">
                                                 AI CAMPAIGN
                                             </p>
@@ -784,76 +912,56 @@ function AgencyDashboard() {
                                             </h3>
 
                                             <p className="campaign-brand">
-
                                                 {campaign.brandName}
                                                 {' · '}
                                                 {campaign.transformation}
-
                                             </p>
 
                                             <div className="campaign-date">
-
                                                 <Calendar size={14} />
-
                                                 {formatDate(campaign.createdAt)}
-
                                             </div>
-
                                         </div>
 
                                         <span
-                                            className={`campaign-status ${campaign.status === 'Approved'
-                                                ? 'approved'
-                                                : campaign.status === 'Rejected'
-                                                    ? 'rejected'
-                                                    : 'pending'
-                                                }`}
+                                            className={`campaign-status ${
+                                                campaign.status === 'Approved'
+                                                    ? 'approved'
+                                                    : campaign.status === 'Rejected'
+                                                        ? 'rejected'
+                                                        : 'pending'
+                                            }`}
                                         >
-
                                             {campaign.status}
-
                                         </span>
-
                                     </div>
 
                                     {/* IMAGE COMPARISON */}
 
                                     <div className="campaign-images">
-
                                         <div className="campaign-image-box">
-
                                             <div className="image-heading">
-
                                                 <Image size={15} />
-
                                                 Original Product
-
                                             </div>
 
                                             <img
                                                 src={campaign.originalImage}
                                                 alt="Original jewellery"
                                             />
-
                                         </div>
 
                                         <div className="campaign-image-box">
-
                                             <div className="image-heading">
-
                                                 <Sparkles size={15} />
-
                                                 AI Generated
-
                                             </div>
 
                                             <img
                                                 src={campaign.generatedImage}
                                                 alt="AI generated campaign"
                                             />
-
                                         </div>
-
                                     </div>
 
                                     {/* QUALITY SUMMARY */}
@@ -862,55 +970,36 @@ function AgencyDashboard() {
                                         className="quality-review"
                                         id="quality"
                                     >
-
                                         <h4>
-
                                             <ShieldCheck size={17} />
-
                                             AI Product Inspection
-
                                         </h4>
 
                                         {reviewAvailable ? (
-
                                             <div className="quality-summary">
-
                                                 <div>
-
                                                     <span>AI DECISION</span>
-
                                                     <strong>
                                                         {review.decision}
                                                     </strong>
-
                                                 </div>
 
                                                 <div>
-
                                                     <span>QUALITY SCORE</span>
-
                                                     <strong>
                                                         {review.score}/100
                                                     </strong>
-
                                                 </div>
 
                                                 <div>
-
                                                     <span>PRODUCT PRESERVATION</span>
-
                                                     <strong>
                                                         {review.productPreservation}
                                                     </strong>
-
                                                 </div>
-
                                             </div>
-
                                         ) : (
-
                                             <div className="quality-unavailable">
-
                                                 <Clock size={17} />
 
                                                 <span>
@@ -918,25 +1007,16 @@ function AgencyDashboard() {
                                                     result is unavailable.
                                                     Human verification required.
                                                 </span>
-
                                             </div>
-
                                         )}
 
                                         {reviewAvailable && (
-
                                             <div className="quality-feedback">
-
                                                 <span>AI REVIEW FEEDBACK</span>
 
-                                                <p>
-                                                    {review.feedback}
-                                                </p>
-
+                                                <p>{review.feedback}</p>
                                             </div>
-
                                         )}
-
                                     </div>
 
                                     {/* EXPAND CAMPAIGN DETAILS */}
@@ -947,7 +1027,6 @@ function AgencyDashboard() {
                                             toggleCampaignDetails(campaign.id)
                                         }
                                     >
-
                                         <Eye size={17} />
 
                                         {expanded
@@ -957,15 +1036,11 @@ function AgencyDashboard() {
                                         {expanded
                                             ? <ChevronUp size={18} />
                                             : <ChevronDown size={18} />}
-
                                     </button>
 
                                     {expanded && (
-
                                         <div className="campaign-expanded">
-
                                             <div className="campaign-details">
-
                                                 <h4>
                                                     <Palette size={17} />
                                                     Creative Direction
@@ -977,96 +1052,70 @@ function AgencyDashboard() {
                                                 </p>
 
                                                 <div className="creative-info">
-
                                                     <div>
-
                                                         <span>MODEL DIRECTION</span>
-
                                                         <p>
                                                             {plan.modelDirection || 'Not available'}
                                                         </p>
-
                                                     </div>
 
                                                     <div>
-
                                                         <span>OUTFIT DIRECTION</span>
-
                                                         <p>
                                                             {plan.outfitDirection || 'Not available'}
                                                         </p>
-
                                                     </div>
 
                                                     <div>
-
                                                         <span>BACKGROUND</span>
-
                                                         <p>
                                                             {plan.backgroundDirection || 'Not available'}
                                                         </p>
-
                                                     </div>
 
                                                     <div>
-
                                                         <span>LIGHTING</span>
-
                                                         <p>
                                                             {plan.lightingDirection || 'Not available'}
                                                         </p>
-
                                                     </div>
 
                                                     <div>
-
                                                         <span>COMPOSITION</span>
-
                                                         <p>
                                                             {plan.composition || 'Not available'}
                                                         </p>
-
                                                     </div>
 
                                                     <div>
-
                                                         <span>JEWELLERY PRESERVATION</span>
-
                                                         <p>
                                                             {plan.jewelleryPreservation || 'Not available'}
                                                         </p>
-
                                                     </div>
-
                                                 </div>
-
                                             </div>
 
                                             {/* DETAILED INSPECTION */}
 
                                             <div className="detailed-inspection">
-
                                                 <h4>
                                                     <ShieldCheck size={17} />
                                                     Preservation Checklist
                                                 </h4>
 
                                                 {reviewAvailable ? (
-
                                                     <div className="inspection-grid">
-
                                                         {[
                                                             ['Design', review.designPreserved],
                                                             ['Gemstones', review.gemstonePreserved],
                                                             ['Metal Colour', review.metalColourPreserved],
                                                             ['Shape', review.shapePreserved]
                                                         ].map(([label, value]) => (
-
                                                             <div
                                                                 className="inspection-item"
                                                                 key={label}
                                                             >
-
                                                                 {value
                                                                     ? <CheckCircle size={17} />
                                                                     : <XCircle size={17} />}
@@ -1078,13 +1127,10 @@ function AgencyDashboard() {
                                                                         ? 'Preserved'
                                                                         : 'Not verified'}
                                                                 </strong>
-
                                                             </div>
-
                                                         ))}
 
                                                         <div className="inspection-item">
-
                                                             <Eye size={17} />
 
                                                             <span>Visibility</span>
@@ -1092,25 +1138,18 @@ function AgencyDashboard() {
                                                             <strong>
                                                                 {review.visibility}
                                                             </strong>
-
                                                         </div>
-
                                                     </div>
-
                                                 ) : (
-
                                                     <p>
                                                         Detailed inspection data
                                                         is unavailable for this campaign.
                                                     </p>
-
                                                 )}
 
                                                 {reviewAvailable &&
                                                     review.issues?.length > 0 && (
-
                                                         <div className="quality-issues">
-
                                                             <span>IDENTIFIED ISSUES</span>
 
                                                             <ul>
@@ -1120,15 +1159,11 @@ function AgencyDashboard() {
                                                                     </li>
                                                                 ))}
                                                             </ul>
-
                                                         </div>
-
                                                     )}
 
                                                 {plan.reviewChecklist?.length > 0 && (
-
                                                     <div className="campaign-checklist">
-
                                                         <span>CREATIVE REVIEW CHECKLIST</span>
 
                                                         <ul>
@@ -1138,33 +1173,23 @@ function AgencyDashboard() {
                                                                 </li>
                                                             ))}
                                                         </ul>
-
                                                     </div>
-
                                                 )}
-
                                             </div>
-
                                         </div>
-
                                     )}
 
                                     {/* CAMPAIGN ACTIONS */}
 
                                     <div className="campaign-actions">
-
                                         <p>
-
                                             {campaign.status === 'Pending Human Approval'
                                                 ? 'Human approval required before final delivery.'
                                                 : `Campaign ${campaign.status.toLowerCase()}.`}
-
                                         </p>
 
                                         {campaign.status === 'Pending Human Approval' && (
-
                                             <div className="action-buttons">
-
                                                 <button
                                                     className="approve-button"
                                                     onClick={() =>
@@ -1175,13 +1200,11 @@ function AgencyDashboard() {
                                                     }
                                                     disabled={updating === campaign.id}
                                                 >
-
                                                     <CheckCircle size={16} />
 
                                                     {updating === campaign.id
                                                         ? 'Updating...'
                                                         : 'Approve Campaign'}
-
                                                 </button>
 
                                                 <button
@@ -1194,24 +1217,16 @@ function AgencyDashboard() {
                                                     }
                                                     disabled={updating === campaign.id}
                                                 >
-
                                                     <XCircle size={16} />
-
                                                     Reject
-
                                                 </button>
-
                                             </div>
-
                                         )}
-
                                     </div>
 
                                 </article>
-
                             )
                         })}
-
                     </div>
 
                 </section>
@@ -1219,7 +1234,6 @@ function AgencyDashboard() {
             </main>
 
         </div>
-
     )
 }
 

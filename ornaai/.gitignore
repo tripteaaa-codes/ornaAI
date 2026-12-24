@@ -22,3 +22,15 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# OrnaAI sensitive files
+/backend/.env
+/backend/.env.*
+!/backend/.env.example
+/backend/data/users.json
+/backend/data/activity-logs.json
+
+# Local session and backup files
+/backend/cookies.txt
+/backup-before-reset/
+/src/pages/*.backup.*

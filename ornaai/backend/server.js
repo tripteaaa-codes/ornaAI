@@ -3,6 +3,12 @@ import cors from 'cors'
 import multer from 'multer'
 import fs from 'fs'
 import sharp from 'sharp'
+import cookieParser from 'cookie-parser'
+import authRouter from './agent/authRoutes.js'
+import {
+    authenticateToken,
+    requireAdmin
+} from './agent/auth.js'
 import batchRouter, {
     createBatchFromFiles,
     recoverInterruptedBatches
@@ -83,15 +89,23 @@ async function generateCampaignImage(imagePath, prompt) {
 // MIDDLEWARE
 
 app.use(cors({
-    origin: 'http://localhost:5173'
+    origin: 'http://localhost:5173',
+    credentials: true
 }))
 
 app.use(express.json())
+app.use(cookieParser())
 
 app.use('/generated', express.static('generated'))
 app.use('/uploads', express.static('uploads'))
 
-app.use('/api/batches', batchRouter)
+app.use('/api/auth', authRouter)
+
+app.use(
+    '/api/batches',
+    authenticateToken,
+    batchRouter
+)
 
 // DIRECTORY SETUP
 
@@ -231,7 +245,7 @@ app.get('/', (req, res) => {
 
 // GET ALL PROVIDER HEALTH
 
-app.get('/api/ai/providers', (req, res) => {
+app.get('/api/ai/providers', authenticateToken, requireAdmin, (req, res) => {
 
     try {
 
@@ -270,7 +284,7 @@ app.get('/api/ai/providers', (req, res) => {
 
 // RESET PROVIDER HEALTH
 
-app.post('/api/ai/providers/:name/reset', (req, res) => {
+app.post('/api/ai/providers/:name/reset', authenticateToken, requireAdmin, (req, res) => {
 
     try {
 
@@ -304,7 +318,7 @@ app.post('/api/ai/providers/:name/reset', (req, res) => {
 
 // ENABLE OR DISABLE PROVIDER
 
-app.patch('/api/ai/providers/:name/status', (req, res) => {
+app.patch('/api/ai/providers/:name/status', authenticateToken, requireAdmin, (req, res) => {
 
     try {
 
@@ -355,7 +369,7 @@ app.patch('/api/ai/providers/:name/status', (req, res) => {
 
 // GET PROJECTS
 
-app.get('/api/projects', async (req, res) => {
+app.get('/api/projects', authenticateToken, async (req, res) => {
 
     try {
 
@@ -932,7 +946,7 @@ app.post(
 
 // GET CAMPAIGNS
 
-app.get('/api/campaigns', async (req, res) => {
+app.get('/api/campaigns', authenticateToken, async (req, res) => {
 
     try {
 
@@ -973,7 +987,7 @@ app.get('/api/campaigns', async (req, res) => {
 
 // UPDATE CAMPAIGN STATUS
 
-app.patch('/api/campaigns/:id/status', async (req, res) => {
+app.patch('/api/campaigns/:id/status', authenticateToken, async (req, res) => {
 
     try {
 
