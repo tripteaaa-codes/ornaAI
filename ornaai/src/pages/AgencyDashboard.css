@@ -960,3 +960,36 @@
     }
 
 }
+
+.project-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 12px;
+}
+
+.download-batch-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border: 1px solid #c5a46d;
+    border-radius: 6px;
+    background: #c5a46d;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.download-batch-btn:hover:not(:disabled) {
+    background: #ad8c57;
+    border-color: #ad8c57;
+}
+
+.download-batch-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}

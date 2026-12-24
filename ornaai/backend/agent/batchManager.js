@@ -3,6 +3,11 @@ import multer from 'multer'
 import fs from 'fs'
 import sharp from 'sharp'
 import { randomUUID } from 'crypto'
+import { createRequire } from 'module'
+
+const require = createRequire(import.meta.url)
+const archiver = require('archiver')
+import path from 'path'
 
 import { createCreativePlan } from './creativeAgent.js'
 import { reviewProduct } from './productReview.js'
@@ -34,33 +39,27 @@ if (!fs.existsSync(campaignsFile)) {
 // FILE UPLOAD CONFIGURATION
 
 const storage = multer.diskStorage({
-
     destination: (req, file, cb) => {
         cb(null, 'uploads/')
     },
 
     filename: (req, file, cb) => {
-
         const filename =
             `${Date.now()}-${randomUUID()}-${file.originalname}`
 
         cb(null, filename)
-
     }
-
 })
 
 const upload = multer({
-
     storage,
 
     limits: {
         fileSize: MAX_FILE_SIZE,
-        files: MAX_FILES
+        files: MAX_FILES + 1
     },
 
     fileFilter: (req, file, cb) => {
-
         const allowedTypes = [
             'image/jpeg',
             'image/png',
@@ -72,9 +71,7 @@ const upload = multer({
         } else {
             cb(new Error('Only JPG, PNG and WEBP images are allowed'))
         }
-
     }
-
 })
 
 // JSON DATABASE HELPERS
@@ -86,37 +83,28 @@ const batchUpdateQueue = {
 }
 
 async function readJSON(file) {
-
     try {
-
         return JSON.parse(
             await fs.promises.readFile(file, 'utf-8')
         )
-
     } catch (error) {
-
         if (error.code === 'ENOENT') {
             return []
         }
 
         throw error
-
     }
-
 }
 
 async function writeJSON(file, data) {
-
     const previousWrite =
         fileWriteQueues.get(file) || Promise.resolve()
 
     const currentWrite = previousWrite.then(async () => {
-
         const temporaryFile =
             `${file}.${randomUUID()}.tmp`
 
         try {
-
             await fs.promises.writeFile(
                 temporaryFile,
                 JSON.stringify(data, null, 2),
@@ -130,9 +118,7 @@ async function writeJSON(file, data) {
                 attempt <= MAX_RENAME_RETRIES;
                 attempt++
             ) {
-
                 try {
-
                     await fs.promises.rename(
                         temporaryFile,
                         file
@@ -143,9 +129,7 @@ async function writeJSON(file, data) {
                     )
 
                     return
-
                 } catch (error) {
-
                     const retryable =
                         error.code === 'EPERM' ||
                         error.code === 'EBUSY' ||
@@ -167,52 +151,38 @@ async function writeJSON(file, data) {
                     await new Promise(resolve =>
                         setTimeout(resolve, waitTime)
                     )
-
                 }
-
             }
-
         } catch (error) {
-
             console.error(
                 `JSON write failed for ${file}:`,
                 error.message
             )
 
             throw error
-
         } finally {
-
             try {
-
                 await fs.promises.unlink(temporaryFile)
-
             } catch (error) {
-
                 if (error.code !== 'ENOENT') {
                     console.error(
                         'Temporary file cleanup failed:',
                         error.message
                     )
                 }
-
             }
-
         }
-
     })
 
     fileWriteQueues.set(
         file,
-        currentWrite.catch(() => {})
+        currentWrite.catch(() => { })
     )
 
     return currentWrite
-
 }
 
 async function updateBatch(batchId, callback) {
-
     const previousUpdate = batchUpdateQueue.current
 
     let release
@@ -224,7 +194,6 @@ async function updateBatch(batchId, callback) {
     await previousUpdate
 
     try {
-
         const batches = await readJSON(batchesFile)
 
         const index = batches.findIndex(
@@ -243,19 +212,14 @@ async function updateBatch(batchId, callback) {
         )
 
         return batches[index]
-
     } finally {
-
         release()
-
     }
-
 }
 
 // BATCH PROGRESS
 
 function calculateProgress(batch) {
-
     const items = batch.items || []
 
     const total = items.length
@@ -285,7 +249,7 @@ function calculateProgress(batch) {
     if (processing > 0) {
         status = 'Processing'
     } else if (pending > 0) {
-        status = 'Processing'
+        status = 'Queued'
     } else if (failed > 0 && completed > 0) {
         status = 'Completed with Errors'
     } else if (failed > 0 && completed === 0) {
@@ -295,7 +259,6 @@ function calculateProgress(batch) {
     }
 
     return {
-
         total,
         completed,
         failed,
@@ -307,9 +270,7 @@ function calculateProgress(batch) {
             : Math.round((finished / total) * 100),
 
         status
-
     }
-
 }
 
 // IMAGE GENERATION THROUGH AI PROVIDER MANAGER
@@ -317,7 +278,6 @@ function calculateProgress(batch) {
 const GENERATION_TIMEOUT = 120000
 
 async function generateImage(filePath, prompt) {
-
     const imageBuffer = await sharp(filePath)
         .resize(511, 511, {
             fit: 'inside'
@@ -371,8 +331,6 @@ async function generateImage(filePath, prompt) {
         )
     }
 
-    // VALIDATE GENERATED IMAGE
-
     await sharp(generatedBuffer).metadata()
 
     console.log(
@@ -380,13 +338,131 @@ async function generateImage(filePath, prompt) {
     )
 
     return generatedBuffer
+}
 
+// BRAND WATERMARK PROCESSOR
+
+const watermarkGravity = {
+    'top-left': 'northwest',
+    'top-center': 'north',
+    'top-right': 'northeast',
+    'center-left': 'west',
+    'center': 'center',
+    'center-right': 'east',
+    'bottom-left': 'southwest',
+    'bottom-center': 'south',
+    'bottom-right': 'southeast'
+}
+
+export async function applyBrandWatermark(
+    imagePath,
+    logoPath,
+    position = 'bottom-right',
+    strength = 70
+) {
+    if (!logoPath || !fs.existsSync(logoPath)) {
+        throw new Error('Brand logo is unavailable.')
+    }
+
+    const metadata = await sharp(imagePath).metadata()
+
+    if (!metadata.width || !metadata.height) {
+        throw new Error('Unable to read generated image dimensions.')
+    }
+
+    const opacity = Math.max(
+        0,
+        Math.min(100, Number(strength))
+    ) / 100
+
+    if (opacity <= 0) {
+        throw new Error('Watermark strength must be greater than zero.')
+    }
+
+    const { data, info } = await sharp(logoPath)
+        .rotate()
+        .resize({
+            width: Math.round(metadata.width * 0.15),
+            height: Math.round(metadata.height * 0.10),
+            fit: 'inside',
+            withoutEnlargement: true
+        })
+        .ensureAlpha()
+        .png()
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+
+    for (let i = 3; i < data.length; i += info.channels) {
+        data[i] = Math.round(data[i] * opacity)
+    }
+
+    const logoWithOpacity = await sharp(data, {
+        raw: {
+            width: info.width,
+            height: info.height,
+            channels: info.channels
+        }
+    }).png().toBuffer()
+
+    const padding = Math.round(
+        Math.min(metadata.width, metadata.height) * 0.04
+    )
+
+    const positions = {
+        'top-left': [padding, padding],
+        'top-center': [
+            Math.round((metadata.width - info.width) / 2),
+            padding
+        ],
+        'top-right': [
+            metadata.width - info.width - padding,
+            padding
+        ],
+        'center-left': [
+            padding,
+            Math.round((metadata.height - info.height) / 2)
+        ],
+        'center': [
+            Math.round((metadata.width - info.width) / 2),
+            Math.round((metadata.height - info.height) / 2)
+        ],
+        'center-right': [
+            metadata.width - info.width - padding,
+            Math.round((metadata.height - info.height) / 2)
+        ],
+        'bottom-left': [
+            padding,
+            metadata.height - info.height - padding
+        ],
+        'bottom-center': [
+            Math.round((metadata.width - info.width) / 2),
+            metadata.height - info.height - padding
+        ],
+        'bottom-right': [
+            metadata.width - info.width - padding,
+            metadata.height - info.height - padding
+        ]
+    }
+
+    const coordinates = positions[position]
+
+    if (!coordinates) {
+        throw new Error('Invalid watermark position.')
+    }
+
+    return sharp(imagePath)
+        .composite([{
+            input: logoWithOpacity,
+            left: coordinates[0],
+            top: coordinates[1]
+        }])
+        .png()
+        .toBuffer()
 }
 
 // INDIVIDUAL IMAGE PROCESSING
 
 async function processItem(batchId, itemId) {
-
     const batches = await readJSON(batchesFile)
 
     const batch = batches.find(
@@ -410,7 +486,6 @@ async function processItem(batchId, itemId) {
     const isRevision = item.revisionRequested === true
 
     await updateBatch(batchId, currentBatch => {
-
         const currentItem = currentBatch.items.find(
             entry => entry.id === itemId
         )
@@ -418,11 +493,9 @@ async function processItem(batchId, itemId) {
         currentItem.status = 'Processing'
         currentItem.error = null
         currentItem.startedAt = new Date().toISOString()
-
     })
 
     try {
-
         let recognition = item.recognition || null
 
         let creativePlan = item.creativePlan || null
@@ -433,7 +506,6 @@ async function processItem(batchId, itemId) {
         // STEP 1: RECOGNIZE JEWELLERY
 
         if (!isRevision) {
-
             console.log(
                 `Recognizing jewellery: ${item.originalName}`
             )
@@ -464,7 +536,6 @@ async function processItem(batchId, itemId) {
             )
 
             const planResult = await createCreativePlan({
-
                 brandName: batch.brandName,
 
                 transformation: itemTransformation,
@@ -513,15 +584,11 @@ gemstone placement, metal colour, shape and structure.
 
 Do not redesign or invent product details.
                 `
-
             })
 
             creativePlan = {
-
                 ...planResult.plan,
-
                 transformation: itemTransformation
-
             }
 
             if (!creativePlan.generationPrompt) {
@@ -533,17 +600,13 @@ Do not redesign or invent product details.
             // SAVE RECOGNITION AND CREATIVE PLAN
 
             await updateBatch(batchId, currentBatch => {
-
                 const currentItem = currentBatch.items.find(
                     entry => entry.id === itemId
                 )
 
                 currentItem.recognition = recognition
-
                 currentItem.creativePlan = creativePlan
-
             })
-
         }
 
         if (!recognition || !creativePlan?.generationPrompt) {
@@ -606,7 +669,6 @@ Do not invent or redesign any jewellery details.
         let review = null
 
         try {
-
             console.log(
                 `Inspecting generated product: ${item.originalName}`
             )
@@ -618,52 +680,68 @@ Do not invent or redesign any jewellery details.
             )
 
             review = reviewResult.review
-
         } catch (reviewError) {
-
             console.error(
                 'Batch quality review error:',
                 reviewError.message
             )
 
             review = {
-
                 score: 0,
-
                 decision: 'HUMAN_REVIEW',
-
                 productPreservation: 'UNCERTAIN',
-
                 designPreserved: false,
-
                 gemstonePreserved: false,
-
                 metalColourPreserved: false,
-
                 shapePreserved: false,
-
                 visibility: 'UNCERTAIN',
-
                 issues: [
                     'Automated quality inspection failed.'
                 ],
-
                 feedback: 'Manual product inspection required.'
-
             }
-
         }
 
-        // STEP 7: PREPARE CAMPAIGN
+        // STEP 7: APPLY BRAND WATERMARK
+
+        let deliveryPath = generatedPath
+
+        if (batch.brandLogo?.path) {
+            console.log(
+                `Applying brand watermark: ${item.originalName}`
+            )
+
+            const brandedBuffer = await applyBrandWatermark(
+                generatedPath,
+                batch.brandLogo.path,
+                batch.watermarkPosition,
+                batch.watermarkStrength
+            )
+
+            const brandedFilename = isRevision
+                ? `ornaai-batch-${batchId}-${itemId}-revision-${item.revisionAttempts}-branded.png`
+                : `ornaai-batch-${batchId}-${itemId}-branded.png`
+
+            deliveryPath = `generated/${brandedFilename}`
+
+            await fs.promises.writeFile(
+                deliveryPath,
+                brandedBuffer
+            )
+        }
+
+        // STEP 8: PREPARE CAMPAIGN
 
         const originalImage =
             `http://localhost:5000/uploads/${item.filename}`
 
         const generatedImage =
+            `http://localhost:5000/${deliveryPath}`
+
+        const originalGeneratedImage =
             `http://localhost:5000/${generatedPath}`
 
         const campaign = {
-
             id: randomUUID(),
 
             batchId,
@@ -680,6 +758,14 @@ Do not invent or redesign any jewellery details.
 
             generatedImage,
 
+            originalGeneratedImage,
+
+            brandLogo: batch.brandLogo || null,
+
+            watermarkPosition: batch.watermarkPosition || null,
+
+            watermarkStrength: batch.watermarkStrength ?? null,
+
             creativePlan,
 
             qualityReview: review,
@@ -687,7 +773,6 @@ Do not invent or redesign any jewellery details.
             status: 'Pending Human Approval',
 
             createdAt: new Date().toISOString()
-
         }
 
         const campaigns = await readJSON(campaignsFile)
@@ -699,10 +784,9 @@ Do not invent or redesign any jewellery details.
             campaigns
         )
 
-        // STEP 8: UPDATE BATCH ITEM
+        // STEP 9: UPDATE BATCH ITEM
 
         await updateBatch(batchId, currentBatch => {
-
             const currentItem = currentBatch.items.find(
                 entry => entry.id === itemId
             )
@@ -717,6 +801,9 @@ Do not invent or redesign any jewellery details.
 
             currentItem.generatedImage = generatedImage
 
+            currentItem.originalGeneratedImage =
+                originalGeneratedImage
+
             currentItem.campaignId = campaign.id
 
             currentItem.qualityReview = review
@@ -724,22 +811,18 @@ Do not invent or redesign any jewellery details.
             currentItem.completedAt = new Date().toISOString()
 
             currentItem.error = null
-
         })
 
         console.log(
             `Campaign completed: ${recognition.productName}`
         )
-
     } catch (error) {
-
         console.error(
             `Batch item ${itemId} failed:`,
             error.message
         )
 
         await updateBatch(batchId, currentBatch => {
-
             const currentItem = currentBatch.items.find(
                 entry => entry.id === itemId
             )
@@ -752,11 +835,8 @@ Do not invent or redesign any jewellery details.
 
             currentItem.attempts =
                 (currentItem.attempts || 0) + 1
-
         })
-
     }
-
 }
 
 // BATCH PROCESSING QUEUE
@@ -764,15 +844,12 @@ Do not invent or redesign any jewellery details.
 const processingBatches = new Set()
 
 async function processBatch(batchId) {
-
     if (processingBatches.has(batchId)) return
 
     processingBatches.add(batchId)
 
     try {
-
         while (true) {
-
             const batches = await readJSON(batchesFile)
 
             const batch = batches.find(
@@ -793,11 +870,9 @@ async function processBatch(batchId) {
                 batchId,
                 nextItem.id
             )
-
         }
 
         await updateBatch(batchId, batch => {
-
             const progress = calculateProgress(batch)
 
             batch.status = progress.status
@@ -805,256 +880,367 @@ async function processBatch(batchId) {
             batch.updatedAt = new Date().toISOString()
 
             batch.progress = progress
-
         })
-
     } catch (error) {
-
         console.error(
             'Batch processing error:',
             error
         )
-
     } finally {
-
         processingBatches.delete(batchId)
+    }
+}
 
+// RECOVER INTERRUPTED BATCHES AFTER SERVER RESTART
+
+export async function recoverInterruptedBatches({
+    startProcessing = true
+} = {}) {
+    const batches = await readJSON(batchesFile)
+
+    const batchesToResume = []
+
+    let recoveredCount = 0
+
+    for (const batch of batches) {
+        let changed = false
+
+        for (const item of batch.items || []) {
+            if (item.status === 'Processing') {
+                item.attempts = (item.attempts || 0) + 1
+
+                if (item.attempts >= 3) {
+                    item.status = 'Failed'
+                    item.error = 'Maximum attempts reached after interrupted processing.'
+                    item.failedAt = new Date().toISOString()
+                } else {
+                    item.status = 'Pending'
+                    item.error = 'Processing was interrupted by a server restart. Image returned to the queue.'
+                }
+
+                recoveredCount++
+                changed = true
+            }
+        }
+
+        const hasPendingItems = (batch.items || []).some(
+            item =>
+                item.status === 'Pending' ||
+                item.status === 'PendingRevision'
+        )
+
+        if (hasPendingItems) {
+            batchesToResume.push(batch.id)
+        }
+
+        if (changed) {
+            batch.status = 'Queued'
+            batch.updatedAt = new Date().toISOString()
+        }
     }
 
+    if (recoveredCount > 0) {
+        await writeJSON(batchesFile, batches)
+    }
+
+    console.log(
+        `Restart recovery: ${recoveredCount} interrupted images recovered.`
+    )
+
+    if (startProcessing) {
+        for (const batchId of batchesToResume) {
+            setImmediate(() => {
+                processBatch(batchId)
+            })
+        }
+    }
+
+    return {
+        recoveredCount,
+        resumedBatches: batchesToResume.length
+    }
+}
+
+// CREATE BATCH FROM UPLOADED FILES
+
+export async function createBatchFromFiles({
+    brandName = 'OrnaAI',
+    transformation = 'General',
+    category = 'Necklace',
+    model = 'Luxury Model',
+    background = 'Ivory Studio',
+    outfit = 'Elegant',
+    brief = '',
+    watermarkPosition = 'bottom-right',
+    watermarkStrength = 70,
+    brandLogo = null,
+    files = [],
+    startProcessing = true
+}) {
+    if (!Array.isArray(files) || files.length === 0) {
+        throw new Error(
+            'Please upload at least one product image.'
+        )
+    }
+
+    if (files.length > MAX_FILES) {
+        throw new Error(
+            `You can upload a maximum of ${MAX_FILES} product images.`
+        )
+    }
+
+    if (!watermarkGravity[watermarkPosition]) {
+        throw new Error(
+            'Invalid watermark position.'
+        )
+    }
+
+    const strength = Number(watermarkStrength)
+
+    if (
+        !Number.isFinite(strength) ||
+        strength <= 0 ||
+        strength > 100
+    ) {
+        throw new Error(
+            'Watermark strength must be greater than 0 and no more than 100.'
+        )
+    }
+
+    if (!brandLogo?.path || !fs.existsSync(brandLogo.path)) {
+        throw new Error(
+            'Please upload a valid brand logo.'
+        )
+    }
+
+    const batch = {
+        id: randomUUID(),
+
+        brandName,
+
+        transformation,
+
+        category,
+
+        model,
+
+        background,
+
+        outfit,
+
+        brief,
+
+        brandLogo: {
+            filename: brandLogo.filename,
+
+            originalName:
+                brandLogo.originalname ||
+                brandLogo.originalName ||
+                brandLogo.filename,
+
+            path: brandLogo.path,
+
+            size: brandLogo.size
+        },
+
+        watermarkPosition,
+
+        watermarkStrength: strength,
+
+        creativePlan: null,
+
+        status: 'Queued',
+
+        total: files.length,
+
+        progress: {
+            total: files.length,
+            completed: 0,
+            failed: 0,
+            processing: 0,
+            pending: files.length,
+            progress: 0,
+            status: 'Queued'
+        },
+
+        items: files.map(file => ({
+            id: randomUUID(),
+
+            filename: file.filename,
+
+            originalName:
+                file.originalname ||
+                file.originalName ||
+                file.filename,
+
+            path: file.path,
+
+            size: file.size,
+
+            status: 'Pending',
+
+            attempts: 0,
+
+            revisionAttempts: 0,
+
+            recognition: null,
+
+            creativePlan: null,
+
+            generatedImage: null,
+
+            originalGeneratedImage: null,
+
+            campaignId: null,
+
+            qualityReview: null,
+
+            revisionRequested: false,
+
+            revisionCompletedAt: null,
+
+            error: null
+        })),
+
+        createdAt: new Date().toISOString(),
+
+        updatedAt: new Date().toISOString()
+    }
+
+    const batches = await readJSON(batchesFile)
+
+    batches.unshift(batch)
+
+    await writeJSON(
+        batchesFile,
+        batches
+    )
+
+    if (startProcessing) {
+        setImmediate(() => {
+            processBatch(batch.id)
+        })
+    }
+
+    return {
+        batchId: batch.id,
+
+        total: batch.total,
+
+        status: batch.status,
+
+        batch
+    }
 }
 
 // CREATE NEW BATCH
 
 router.post(
     '/',
-    upload.array('images', MAX_FILES),
+    upload.fields([
+        {
+            name: 'images',
+            maxCount: MAX_FILES
+        },
+        {
+            name: 'brandLogo',
+            maxCount: 1
+        }
+    ]),
     async (req, res) => {
-
         try {
+            const uploadedImages = req.files?.images || []
 
-            if (!req.files || req.files.length === 0) {
-
-                return res.status(400).json({
-
-                    success: false,
-
-                    message: 'Please upload at least one image.'
-
-                })
-
-            }
+            const logoFile = req.files?.brandLogo?.[0] || null
 
             const {
-
                 brandName = 'OrnaAI',
-
                 transformation = 'General',
-
                 category = 'Necklace',
-
                 model = 'Luxury Model',
-
                 background = 'Ivory Studio',
-
                 outfit = 'Elegant',
-
-                brief = ''
-
+                brief = '',
+                watermarkPosition = 'bottom-right',
+                watermarkStrength = '70'
             } = req.body
 
-            // EACH IMAGE GETS ITS OWN CREATIVE PLAN
-
-            const batch = {
-
-                id: randomUUID(),
-
+            const batchResult = await createBatchFromFiles({
                 brandName,
-
                 transformation,
-
                 category,
-
                 model,
-
                 background,
-
                 outfit,
-
                 brief,
-
-                creativePlan: null,
-
-                status: 'Queued',
-
-                total: req.files.length,
-
-                progress: {
-
-                    total: req.files.length,
-
-                    completed: 0,
-
-                    failed: 0,
-
-                    processing: 0,
-
-                    pending: req.files.length,
-
-                    progress: 0,
-
-                    status: 'Queued'
-
-                },
-
-                items: req.files.map(file => ({
-
-                    id: randomUUID(),
-
-                    filename: file.filename,
-
-                    originalName: file.originalname,
-
-                    path: file.path,
-
-                    size: file.size,
-
-                    status: 'Pending',
-
-                    attempts: 0,
-
-                    revisionAttempts: 0,
-
-                    recognition: null,
-
-                    creativePlan: null,
-
-                    generatedImage: null,
-
-                    campaignId: null,
-
-                    qualityReview: null,
-
-                    revisionRequested: false,
-
-                    revisionCompletedAt: null,
-
-                    error: null
-
-                })),
-
-                createdAt: new Date().toISOString(),
-
-                updatedAt: new Date().toISOString()
-
-            }
-
-            const batches = await readJSON(batchesFile)
-
-            batches.unshift(batch)
-
-            await writeJSON(
-                batchesFile,
-                batches
-            )
-
-            setImmediate(() => {
-                processBatch(batch.id)
+                watermarkPosition,
+                watermarkStrength,
+                brandLogo: logoFile,
+                files: uploadedImages
             })
 
             res.status(201).json({
-
                 success: true,
 
                 message: 'Batch created successfully.',
 
-                batchId: batch.id,
+                batchId: batchResult.batchId,
 
-                total: batch.total,
+                total: batchResult.total,
 
-                status: batch.status,
+                status: batchResult.status,
 
-                batch
-
+                batch: batchResult.batch
             })
-
         } catch (error) {
-
             console.error(
                 'Batch Creation Error:',
                 error
             )
 
-            res.status(500).json({
-
+            res.status(400).json({
                 success: false,
 
-                message: 'Unable to create batch.',
-
-                error: error.message
-
+                message: error.message
             })
-
         }
-
     }
 )
 
 // GET ALL BATCHES
 
 router.get('/', async (req, res) => {
-
     try {
-
         const batches = await readJSON(batchesFile)
 
         const updatedBatches = batches.map(batch => {
-
             const progress = calculateProgress(batch)
 
             return {
-
                 ...batch,
-
                 status: progress.status,
-
                 progress
-
             }
-
         })
 
         res.json({
-
             success: true,
-
             total: updatedBatches.length,
-
             batches: updatedBatches
-
         })
-
     } catch (error) {
-
         res.status(500).json({
-
             success: false,
-
             message: 'Unable to retrieve batches.',
-
             error: error.message
-
         })
-
     }
-
 })
 
 // GET SINGLE BATCH
 
 router.get('/:id', async (req, res) => {
-
     try {
-
         const batches = await readJSON(batchesFile)
 
         const batch = batches.find(
@@ -1062,57 +1248,143 @@ router.get('/:id', async (req, res) => {
         )
 
         if (!batch) {
-
             return res.status(404).json({
-
                 success: false,
-
                 message: 'Batch not found.'
-
             })
-
         }
 
         const progress = calculateProgress(batch)
 
         res.json({
-
             success: true,
 
             batch: {
-
                 ...batch,
-
                 status: progress.status,
-
                 progress
+            }
+        })
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Unable to retrieve batch.',
+            error: error.message
+        })
+    }
+})
 
+// DOWNLOAD COMPLETED BATCH IMAGES AS ZIP
+
+router.get('/:id/download', async (req, res) => {
+    try {
+        const batches = await readJSON(batchesFile)
+
+        const batch = batches.find(
+            entry => entry.id === req.params.id
+        )
+
+        if (!batch) {
+            return res.status(404).json({
+                success: false,
+                message: 'Batch not found.'
+            })
+        }
+
+        const completedItems = (batch.items || []).filter(
+            item =>
+                item.status === 'Completed' &&
+                item.generatedImage
+        )
+
+        if (completedItems.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'No completed images are available for download.'
+            })
+        }
+
+        const imageFiles = completedItems.map(item => {
+            const imagePath = item.generatedImage.replace(
+                /^https?:\/\/[^/]+\//,
+                ''
+            )
+
+            const absolutePath = path.resolve(imagePath)
+
+            const generatedDirectory = path.resolve('generated')
+
+            if (
+                path.dirname(absolutePath) !== generatedDirectory ||
+                !fs.existsSync(absolutePath)
+            ) {
+                throw new Error(
+                    `Generated image unavailable: ${item.originalName}`
+                )
             }
 
+            return {
+                path: absolutePath,
+                name: path.basename(absolutePath)
+            }
         })
+
+        res.setHeader(
+            'Content-Type',
+            'application/zip'
+        )
+
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="ornaai-batch-${batch.id}.zip"`
+        )
+
+        const archive = new archiver.ZipArchive({
+            zlib: { level: 6 }
+        })
+
+        archive.on('error', error => {
+            console.error('ZIP creation failed:', error)
+
+            if (!res.headersSent) {
+                res.status(500).json({
+                    success: false,
+                    message: 'Unable to create batch download.'
+                })
+            } else {
+                res.destroy(error)
+            }
+        })
+
+        archive.pipe(res)
+
+        for (const image of imageFiles) {
+            archive.file(image.path, {
+                name: image.name
+            })
+        }
+
+        await archive.finalize()
 
     } catch (error) {
+        console.error('Batch Download Error:', error)
 
-        res.status(500).json({
-
-            success: false,
-
-            message: 'Unable to retrieve batch.',
-
-            error: error.message
-
-        })
-
+        if (!res.headersSent) {
+            res.status(500).json({
+                success: false,
+                message: 'Unable to download batch images.',
+                error: error.message
+            })
+        } else {
+            res.destroy(error)
+        }
     }
-
 })
 
 // AI REVISION
 
 router.post('/:id/revise', async (req, res) => {
-
     try {
-
         const batches = await readJSON(batchesFile)
 
         const batch = batches.find(
@@ -1120,103 +1392,71 @@ router.post('/:id/revise', async (req, res) => {
         )
 
         if (!batch) {
-
             return res.status(404).json({
-
                 success: false,
-
                 message: 'Batch not found.'
-
             })
-
         }
 
         let revisionCount = 0
 
         await updateBatch(batch.id, currentBatch => {
-
             currentBatch.items.forEach(item => {
-
                 if (
                     item.qualityReview?.decision === 'REVISION_REQUIRED' &&
                     item.status === 'Completed' &&
                     (item.revisionAttempts || 0) < 3
                 ) {
-
                     item.revisionAttempts =
                         (item.revisionAttempts || 0) + 1
 
                     item.status = 'PendingRevision'
-
                     item.revisionRequested = true
-
                     item.error = null
 
                     revisionCount++
-
                 }
-
             })
 
-            currentBatch.status = 'Queued'
-
-            currentBatch.updatedAt = new Date().toISOString()
-
+            if (revisionCount > 0) {
+                currentBatch.status = 'Queued'
+                currentBatch.updatedAt = new Date().toISOString()
+            }
         })
 
         if (revisionCount === 0) {
-
             return res.status(400).json({
-
                 success: false,
-
                 message: 'No images require revision, or the revision limit has been reached.'
-
             })
-
         }
 
-        setImmediate(() => {
-            processBatch(batch.id)
-        })
+        if (process.env.ORNA_DRY_RUN !== 'true') {
+            setImmediate(() => {
+                processBatch(batch.id)
+            })
+        }
 
         res.json({
-
             success: true,
-
             message: `${revisionCount} images added to the AI revision queue.`,
-
             revisionCount
-
         })
-
     } catch (error) {
-
-        console.error(
-            'Batch Revision Error:',
-            error
-        )
+        console.error('Batch Revision Error:', error)
 
         res.status(500).json({
-
             success: false,
-
             message: 'Unable to revise batch images.',
-
             error: error.message
-
         })
-
     }
-
 })
 
 // RETRY FAILED IMAGES
 
 router.post('/:id/retry', async (req, res) => {
-
     try {
-
         const batches = await readJSON(batchesFile)
 
         const batch = batches.find(
@@ -1224,89 +1464,67 @@ router.post('/:id/retry', async (req, res) => {
         )
 
         if (!batch) {
-
             return res.status(404).json({
-
                 success: false,
-
                 message: 'Batch not found.'
-
             })
-
         }
 
         let retryCount = 0
 
         await updateBatch(batch.id, currentBatch => {
-
             currentBatch.items.forEach(item => {
-
                 if (
                     item.status === 'Failed' &&
                     (item.attempts || 0) < 3
                 ) {
-
                     item.status = 'Pending'
-
                     item.error = null
-
                     retryCount++
-
                 }
-
             })
 
-            currentBatch.status = 'Queued'
-
-            currentBatch.updatedAt = new Date().toISOString()
-
+            if (retryCount > 0) {
+                currentBatch.status = 'Queued'
+                currentBatch.updatedAt = new Date().toISOString()
+            }
         })
 
         if (retryCount === 0) {
-
             return res.status(400).json({
-
                 success: false,
 
                 message: 'No retryable failed images found. Images can have up to three failed attempts.'
-
             })
-
         }
 
-        setImmediate(() => {
-            processBatch(batch.id)
-        })
+        if (process.env.ORNA_DRY_RUN !== 'true') {
+            setImmediate(() => {
+                processBatch(batch.id)
+            })
+        }
 
         res.json({
-
             success: true,
 
             message: `${retryCount} failed images added back to the queue.`,
 
             retryCount
-
         })
-
     } catch (error) {
-
         console.error(
             'Batch Retry Error:',
             error
         )
 
         res.status(500).json({
-
             success: false,
 
             message: 'Unable to retry failed images.',
 
             error: error.message
-
         })
-
     }
-
 })
 
 export default router

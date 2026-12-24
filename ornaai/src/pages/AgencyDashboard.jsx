@@ -17,7 +17,8 @@ import {
     Calendar,
     Filter,
     Gem,
-    Palette
+    Palette,
+    Download
 } from 'lucide-react'
 
 import './AgencyDashboard.css'
@@ -28,11 +29,11 @@ function AgencyDashboard() {
 
     const [projects, setProjects] = useState([])
     const [campaigns, setCampaigns] = useState([])
-
     const [loading, setLoading] = useState(true)
+
     const [error, setError] = useState('')
     const [updating, setUpdating] = useState(null)
-
+    const [downloading, setDownloading] = useState(null)
     const [search, setSearch] = useState('')
     const [statusFilter, setStatusFilter] = useState('All')
     const [categoryFilter, setCategoryFilter] = useState('All')
@@ -81,6 +82,26 @@ function AgencyDashboard() {
         fetchDashboard()
     }, [])
 
+    useEffect(() => {
+        const handleNavbarSearch = (event) => {
+            setSearch(event.detail || '')
+            setStatusFilter('All')
+            setCategoryFilter('All')
+        }
+
+        window.addEventListener(
+            'ornaai:search-campaigns',
+            handleNavbarSearch
+        )
+
+        return () => {
+            window.removeEventListener(
+                'ornaai:search-campaigns',
+                handleNavbarSearch
+            )
+        }
+    }, [])
+
     const updateCampaignStatus = async (id, status) => {
 
         try {
@@ -122,6 +143,40 @@ function AgencyDashboard() {
 
             setUpdating(null)
 
+        }
+    }
+
+    const downloadBatch = async (project) => {
+        try {
+            setDownloading(project.id)
+
+            const response = await fetch(
+                `${API}/api/batches/${project.batchId}/download`
+            )
+
+            if (!response.ok) {
+                const result = await response.json()
+                throw new Error(result.message || 'Download failed.')
+            }
+
+            const blob = await response.blob()
+            const url = window.URL.createObjectURL(blob)
+
+            const link = document.createElement('a')
+            link.href = url
+            link.download = `ornaai-batch-${project.batchId}.zip`
+
+            document.body.appendChild(link)
+            link.click()
+            link.remove()
+
+            window.URL.revokeObjectURL(url)
+
+        } catch (error) {
+            alert(error.message)
+
+        } finally {
+            setDownloading(null)
         }
     }
 
@@ -480,8 +535,26 @@ function AgencyDashboard() {
 
                                     </div>
 
-                                    <div className="project-status">
-                                        {project.status}
+                                    <div className="project-actions">
+
+                                        <div className="project-status">
+                                            {project.status}
+                                        </div>
+
+                                        {project.batchId && (
+                                            <button
+                                                className="download-batch-btn"
+                                                onClick={() => downloadBatch(project)}
+                                                disabled={downloading === project.id}
+                                            >
+                                                <Download size={16} />
+
+                                                {downloading === project.id
+                                                    ? 'Preparing ZIP...'
+                                                    : 'Download Images'}
+                                            </button>
+                                        )}
+
                                     </div>
 
                                 </div>
@@ -729,13 +802,12 @@ function AgencyDashboard() {
                                         </div>
 
                                         <span
-                                            className={`campaign-status ${
-                                                campaign.status === 'Approved'
-                                                    ? 'approved'
-                                                    : campaign.status === 'Rejected'
-                                                        ? 'rejected'
-                                                        : 'pending'
-                                            }`}
+                                            className={`campaign-status ${campaign.status === 'Approved'
+                                                ? 'approved'
+                                                : campaign.status === 'Rejected'
+                                                    ? 'rejected'
+                                                    : 'pending'
+                                                }`}
                                         >
 
                                             {campaign.status}

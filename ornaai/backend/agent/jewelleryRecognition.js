@@ -1,9 +1,6 @@
 import sharp from 'sharp'
-import dotenv from 'dotenv'
-import './cloudflareProvider.js'
+import './registerProviders.js'
 import { runAI } from './providerManager.js'
-
-dotenv.config()
 
 const MODEL = '@cf/meta/llama-3.2-11b-vision-instruct'
 
@@ -21,7 +18,11 @@ const validCategories = [
     'Gemstone Colour'
 ]
 
-// RESPONSE PARSER
+const validVisibility = [
+    'CLEAR',
+    'PARTIALLY_VISIBLE',
+    'UNCERTAIN'
+]
 
 function cleanValue(value) {
     return String(value || '')
@@ -40,107 +41,194 @@ function extractJson(response) {
     const start = cleaned.indexOf('{')
     const end = cleaned.lastIndexOf('}')
 
-    if (start !== -1 && end !== -1 && end > start) {
+    if (start !== -1 && end > start) {
         try {
             return JSON.parse(
                 cleaned.substring(start, end + 1)
             )
         } catch {
-            console.log(
-                'JSON parsing failed. Trying Markdown parsing.'
-            )
+            console.log('JSON parsing failed. Trying Markdown extraction.')
         }
     }
 
-    const fields = [
-        'productName',
-        'category',
-        'metalColour',
-        'gemstones',
-        'description',
-        'recommendedTransformation',
-        'confidence',
-        'visibility'
-    ]
+    const fields = {
+        productName: 'productName',
+        category: 'category',
+        metalColour: 'metalColour',
+        gemstones: 'gemstones',
+        designDetails: 'designDetails',
+        settingDetails: 'settingDetails',
+        visibleComponents: 'visibleComponents',
+        description: 'description',
+        recommendedTransformation: 'recommendedTransformation',
+        confidence: 'confidence',
+        visibility: 'visibility'
+    }
 
-    const result = {}
+    const extracted = {}
 
-    for (const field of fields) {
-        const label = field.replace(
-            /[A-Z]/g,
-            letter => `\\s*${letter}`
-        )
-
+    for (const [label, field] of Object.entries(fields)) {
         const regex = new RegExp(
-            `(?:^|\\n)\\s*(?:[-*]\\s*)?\\*{0,2}${label}\\*{0,2}\\s*:\\s*(.+)`,
+            `\\*{0,2}${label.replace(/[A-Z]/g, letter => ` ${letter.toLowerCase()}`).replace(/^./, letter => letter.toUpperCase())}\\*{0,2}\\s*:\\s*(.+)`,
             'i'
         )
 
         const match = cleaned.match(regex)
 
-        result[field] = match
-            ? cleanValue(match[1])
-            : ''
-    }
-
-    if (!result.productName) {
-        result.productName = result.description || result.category
-    }
-
-    const requiredFields = [
-        'category',
-        'metalColour',
-        'gemstones',
-        'description',
-        'recommendedTransformation'
-    ]
-
-    const missingFields = requiredFields.filter(
-        field => !result[field]
-    )
-
-    if (missingFields.length > 0) {
-        throw new Error(
-            `Recognition response could not be interpreted. Missing: ${missingFields.join(', ')}. Response: ${cleaned.slice(0, 500)}`
-        )
-    }
-
-    return result
-}
-
-// VALIDATE RECOGNITION
-
-function validateRecognition(data) {
-    const requiredFields = [
-        'category',
-        'metalColour',
-        'gemstones',
-        'description',
-        'recommendedTransformation'
-    ]
-
-    for (const field of requiredFields) {
-        if (
-            !data[field] ||
-            typeof data[field] !== 'string'
-        ) {
-            throw new Error(
-                `Invalid recognition field: ${field}`
-            )
+        if (match) {
+            extracted[field] = cleanValue(match[1])
         }
     }
 
-    const transformation = validCategories.find(
-        category =>
-            category.toLowerCase() ===
-            data.recommendedTransformation.trim().toLowerCase()
-    )
-
-    if (!transformation) {
+    if (Object.keys(extracted).length === 0) {
         throw new Error(
-            'AI returned an invalid jewellery transformation.'
+            'Recognition response could not be parsed as JSON or Markdown.'
         )
     }
+
+    return extracted
+}
+
+function normalizeTransformation(value, category) {
+    const input = cleanValue(value).toLowerCase()
+
+    const directMatch = validCategories.find(
+        item => item.toLowerCase() === input
+    )
+
+    if (directMatch) {
+        return directMatch
+    }
+
+    const text = `${input} ${category}`.toLowerCase()
+
+    if (
+        text.includes('earring') ||
+        text.includes('jhumka') ||
+        text.includes('stud')
+    ) {
+        return 'Earrings'
+    }
+
+    if (
+        text.includes('necklace') ||
+        text.includes('chain') ||
+        text.includes('pendant')
+    ) {
+        return 'Necklace'
+    }
+
+    if (
+        text.includes('bracelet') ||
+        text.includes('kada') ||
+        text.includes('bangle')
+    ) {
+        return 'Bracelets and Kadas'
+    }
+
+    if (
+        text.includes('ring')
+    ) {
+        return 'Rings'
+    }
+
+    if (
+        text.includes('maang tikka') ||
+        text.includes('maang tika') ||
+        text.includes('tikka')
+    ) {
+        return 'Maang Tikka'
+    }
+
+    if (
+        text.includes('jewellery set') ||
+        text.includes('jewelry set')
+    ) {
+        return 'Jewellery Sets'
+    }
+
+    if (validCategories.includes(category)) {
+        return category
+    }
+
+    return 'General'
+}
+
+function isGenericValue(value) {
+    const genericValues = [
+        'detailed description of visible jewellery',
+        'not applicable',
+        'unknown',
+        'jewellery',
+        'not specified'
+    ]
+
+    return !value ||
+        genericValues.includes(value.trim().toLowerCase())
+}
+
+function createProductName(data, category) {
+    const metal = cleanValue(data.metalColour)
+    const design = cleanValue(data.designDetails)
+
+    let designName = ''
+
+    if (design.toLowerCase().includes('jhumka')) {
+        designName = 'Jhumka'
+    } else if (design.toLowerCase().includes('stud')) {
+        designName = 'Stud'
+    } else if (design.toLowerCase().includes('hoop')) {
+        designName = 'Hoop'
+    }
+
+    const parts = [
+        metal && metal.toLowerCase() !== 'unknown' ? metal : '',
+        designName,
+        category === 'Jewellery Sets' ? 'Jewellery Set' : category
+    ].filter(Boolean)
+
+    return parts.join(' ')
+}
+
+function createDescription(data, category) {
+    const existing = cleanValue(data.description)
+
+    if (!isGenericValue(existing)) {
+        return existing
+    }
+
+    const name = createProductName(data, category)
+    const gemstones = cleanValue(data.gemstones)
+    const design = cleanValue(data.designDetails)
+
+    return [
+        name,
+        design,
+        !isGenericValue(gemstones) ? gemstones : ''
+    ].filter(Boolean).join('. ') + '.'
+}
+
+function validateRecognition(data) {
+    if (!data || typeof data !== 'object') {
+        throw new Error('Invalid recognition response.')
+    }
+
+    const category = validCategories.find(
+        item =>
+            item.toLowerCase() ===
+            String(data.category || '').trim().toLowerCase()
+    )
+
+    if (!category) {
+        throw new Error(
+            'AI returned an invalid jewellery category.'
+        )
+    }
+
+    const transformation = normalizeTransformation(
+        data.recommendedTransformation,
+        category
+    )
 
     const confidence = Number(
         String(data.confidence).replace('%', '').trim()
@@ -156,15 +244,9 @@ function validateRecognition(data) {
         )
     }
 
-    const visibility = String(data.visibility)
+    const visibility = String(data.visibility || '')
         .trim()
         .toUpperCase()
-
-    const validVisibility = [
-        'CLEAR',
-        'PARTIALLY_VISIBLE',
-        'UNCERTAIN'
-    ]
 
     if (!validVisibility.includes(visibility)) {
         throw new Error(
@@ -172,18 +254,53 @@ function validateRecognition(data) {
         )
     }
 
-    return {
-        productName:
-            cleanValue(data.productName) ||
-            cleanValue(data.description),
+    const requiredFields = [
+        'metalColour',
+        'gemstones',
+        'description'
+    ]
 
-        category: cleanValue(data.category),
+    for (const field of requiredFields) {
+        if (
+            typeof data[field] !== 'string' ||
+            !data[field].trim()
+        ) {
+            throw new Error(
+                `Invalid recognition field: ${field}`
+            )
+        }
+    }
+
+    const productName = isGenericValue(
+        cleanValue(data.productName)
+    )
+        ? createProductName(data, category)
+        : cleanValue(data.productName)
+
+    const description = createDescription(
+        data,
+        category
+    )
+
+    return {
+        productName,
+
+        category,
 
         metalColour: cleanValue(data.metalColour),
 
         gemstones: cleanValue(data.gemstones),
 
-        description: cleanValue(data.description),
+        designDetails:
+            cleanValue(data.designDetails),
+
+        settingDetails:
+            cleanValue(data.settingDetails),
+
+        visibleComponents:
+            cleanValue(data.visibleComponents),
+
+        description,
 
         recommendedTransformation: transformation,
 
@@ -193,73 +310,83 @@ function validateRecognition(data) {
     }
 }
 
-// RECOGNIZE JEWELLERY
-
 export async function recognizeJewellery(imagePath) {
     try {
-        // PREPARE IMAGE
+        if (!imagePath) {
+            throw new Error(
+                'Jewellery image path is required.'
+            )
+        }
 
         const imageBuffer = await sharp(imagePath)
+            .rotate()
             .resize({
-                width: 768,
-                height: 768,
+                width: 1024,
+                height: 1024,
                 fit: 'inside',
                 withoutEnlargement: true
             })
             .jpeg({
-                quality: 85
+                quality: 90,
+                mozjpeg: true
             })
             .toBuffer()
 
         const imageBase64 =
             `data:image/jpeg;base64,${imageBuffer.toString('base64')}`
 
-        // AI RECOGNITION PROMPT
-
         const prompt = `
-You are OrnaAI Jewellery Recognition Agent.
+You are OrnaAI's professional jewellery recognition agent.
 
-Carefully inspect the uploaded jewellery photograph.
+Inspect the uploaded jewellery photograph and identify the visible product accurately.
 
-Identify only the jewellery that is actually visible.
-
-Required information:
-
-1. Product Name
-2. Category
-3. Metal Colour
-4. Gemstones
-5. Description
-6. Recommended Transformation
-7. Confidence
-8. Visibility
+Examine:
+1. Product name
+2. Jewellery category
+3. Metal colour
+4. Gemstone type and colour
+5. Design details
+6. Setting details
+7. Visible components
+8. Product description
+9. Recommended transformation
+10. Confidence
+11. Visibility
 
 Allowed categories and transformations:
 
 ${validCategories.join(', ')}
 
-Recognition rules:
+STRICT RULES:
 
-- Identify only visible jewellery.
-- Never invent gemstones or product details.
-- If a gemstone is unclear, mention uncertainty.
-- Distinguish necklaces, earrings, rings, bracelets and jewellery sets.
-- Use a short descriptive product name.
-- Recommend the most suitable transformation.
-- Confidence must be between 0 and 100.
+- Only describe details visible in the photograph.
+- Never invent gemstones, metal types or product features.
+- If gemstone identity is unclear, describe its visible colour.
+- If metal composition is uncertain, describe its visible colour.
+- Distinguish jewellery sets from individual jewellery.
+- Never invent hidden product details.
+- Confidence must be a number from 0 to 100.
 - Visibility must be CLEAR, PARTIALLY_VISIBLE or UNCERTAIN.
-- Do not confuse jewellery category with transformation.
+- recommendedTransformation MUST be exactly one of the allowed values.
+- For earrings or jhumkas, use Earrings.
+- For necklaces, chains or pendants, use Necklace.
+- For bracelets or kadas, use Bracelets and Kadas.
+- For rings, use Rings.
+- For maang tikka, use Maang Tikka.
+- For a complete jewellery set, use Jewellery Sets.
+- Return valid JSON only.
+- Do not include explanations outside JSON.
 
-Return ONLY valid JSON.
-Do not add Markdown, explanations or introductory text.
-
-Use this exact structure:
+Return this exact structure:
 
 {
     "productName": "Emerald Gold Jhumka Earrings",
     "category": "Earrings",
     "metalColour": "Gold",
-    "gemstones": "Green and clear stones",
+    "gemstones": "Green and clear stones; exact gemstone identity unconfirmed",
+    "designDetails": "Traditional bell-shaped jhumka design",
+    "settingDetails": "Visible stone settings around the upper section",
+    "visibleComponents": "Earring hooks, decorative dome and hanging details",
     "description": "Detailed description of visible jewellery",
     "recommendedTransformation": "Earrings",
     "confidence": 95,
@@ -267,11 +394,8 @@ Use this exact structure:
 }
 `
 
-        // CALL AI THROUGH PROVIDER MANAGER
-
         const { result, provider } = await runAI('vision', {
             model: MODEL,
-
             timeout: REQUEST_TIMEOUT,
 
             payload: {
@@ -295,8 +419,7 @@ Use this exact structure:
                     }
                 ],
 
-                max_tokens: 1000,
-
+                max_tokens: 1500,
                 temperature: 0
             }
         })
@@ -304,8 +427,6 @@ Use this exact structure:
         console.log(
             `Jewellery recognition provider: ${provider}`
         )
-
-        // EXTRACT AI RESPONSE
 
         const aiResponse =
             result.result?.response ||
@@ -317,20 +438,13 @@ Use this exact structure:
             !aiResponse ||
             typeof aiResponse !== 'string'
         ) {
-            console.error(
-                'Unexpected recognition response:',
-                JSON.stringify(result).slice(0, 1500)
-            )
-
             throw new Error(
-                'Recognition AI returned an empty or unexpected response.'
+                'Recognition AI returned an empty response.'
             )
         }
 
         console.log('\nAI RECOGNITION RESPONSE:\n')
         console.log(aiResponse)
-
-        // PARSE AND VALIDATE RECOGNITION
 
         const extractedData = extractJson(aiResponse)
 
@@ -340,23 +454,8 @@ Use this exact structure:
 
         console.log('\nRECOGNITION SUCCESSFUL')
 
-        console.log('Product:', recognition.productName)
-
-        console.log('Category:', recognition.category)
-
         console.log(
-            'Transformation:',
-            recognition.recommendedTransformation
-        )
-
-        console.log(
-            'Confidence:',
-            recognition.confidence
-        )
-
-        console.log(
-            'Visibility:',
-            recognition.visibility
+            JSON.stringify(recognition, null, 2)
         )
 
         return {

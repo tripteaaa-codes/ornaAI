@@ -138,12 +138,63 @@
     padding: 10px 14px;
     background: #f7f3ee;
     font-size: 13px;
+    overflow-wrap: anywhere;
 }
 
 .image-count {
     font-size: 12px;
     color: #82776c;
     margin-top: 12px;
+}
+
+.brand-logo-preview {
+    margin-top: 15px;
+    padding: 15px;
+    background: #f7f3ee;
+    display: flex;
+    align-items: center;
+    gap: 15px;
+}
+
+.brand-logo-preview img {
+    width: 75px;
+    height: 75px;
+    object-fit: contain;
+    background: white;
+    padding: 5px;
+    border: 1px solid #e5ded5;
+}
+
+.brand-logo-preview span {
+    font-size: 13px;
+    color: #82776c;
+    overflow-wrap: anywhere;
+}
+
+.watermark-settings {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px;
+    margin-top: 25px;
+}
+
+.watermark-strength-value {
+    color: #a17b53;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.watermark-range {
+    width: 100%;
+    accent-color: #a17b53;
+    cursor: pointer;
+}
+
+.branding-note {
+    margin-top: 18px;
+    color: #82776c;
+    font-size: 12px;
+    line-height: 1.7;
 }
 
 .submission-button {
@@ -187,7 +238,8 @@
         padding: 25px 18px;
     }
 
-    .form-grid {
+    .form-grid,
+    .watermark-settings {
         grid-template-columns: 1fr;
         gap: 0;
     }

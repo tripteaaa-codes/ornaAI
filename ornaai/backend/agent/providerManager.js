@@ -11,6 +11,11 @@ const PROVIDERS_FILE = path.join(DATA_DIR, 'providers.json')
 const providers = new Map()
 const providerHealth = new Map()
 
+const PROVIDER_PRIORITY = [
+    'Cloudflare',
+    'Gemini'
+]
+
 const DEFAULT_COOLDOWN = 24 * 60 * 60 * 1000
 const RATE_LIMIT_COOLDOWN = 60 * 1000
 const SERVICE_COOLDOWN = 30 * 1000
@@ -18,13 +23,9 @@ const ERROR_COOLDOWN = 60 * 1000
 
 fs.mkdirSync(DATA_DIR, { recursive: true })
 
-// LOAD PROVIDER HEALTH
-
 function loadProviderHealth() {
     try {
-        if (!fs.existsSync(PROVIDERS_FILE)) {
-            return
-        }
+        if (!fs.existsSync(PROVIDERS_FILE)) return
 
         const savedData = JSON.parse(
             fs.readFileSync(PROVIDERS_FILE, 'utf-8')
@@ -35,16 +36,10 @@ function loadProviderHealth() {
         }
 
         console.log('Provider health restored successfully.')
-
     } catch (error) {
-        console.error(
-            'Provider health restoration failed:',
-            error.message
-        )
+        console.error('Provider health restoration failed:', error.message)
     }
 }
-
-// SAVE PROVIDER HEALTH
 
 function saveProviderHealth() {
     try {
@@ -54,18 +49,12 @@ function saveProviderHealth() {
             PROVIDERS_FILE,
             JSON.stringify(data, null, 2)
         )
-
     } catch (error) {
-        console.error(
-            'Provider health persistence error:',
-            error.message
-        )
+        console.error('Provider health persistence error:', error.message)
     }
 }
 
 loadProviderHealth()
-
-// EXTRACT ERROR DETAILS
 
 function getErrorDetails(error) {
     let details = {}
@@ -104,24 +93,37 @@ function getErrorDetails(error) {
     }
 }
 
-// CLASSIFY ERRORS
-
 function classifyError(error) {
-    const {
-        message,
-        status,
-        apiStatus
-    } = getErrorDetails(error)
+    const { message, status, apiStatus } =
+        getErrorDetails(error)
 
     if (
         message.includes('quota exceeded') ||
         message.includes('daily allocation') ||
         message.includes('neurons exhausted') ||
         message.includes('billing limit') ||
-        message.includes('resource exhausted') &&
-        message.includes('quota')
+        (
+            message.includes('resource exhausted') &&
+            message.includes('quota')
+        )
     ) {
         return 'QUOTA_EXHAUSTED'
+    }
+
+    if (
+        status === 401 ||
+        message.includes('unauthorized') ||
+        message.includes('invalid api key')
+    ) {
+        return 'AUTHENTICATION_ERROR'
+    }
+
+    if (
+        status === 403 ||
+        message.includes('forbidden') ||
+        message.includes('permission denied')
+    ) {
+        return 'PERMISSION_ERROR'
     }
 
     if (
@@ -152,22 +154,6 @@ function classifyError(error) {
     }
 
     if (
-        status === 401 ||
-        message.includes('unauthorized') ||
-        message.includes('invalid api key')
-    ) {
-        return 'AUTHENTICATION_ERROR'
-    }
-
-    if (
-        status === 403 ||
-        message.includes('forbidden') ||
-        message.includes('permission denied')
-    ) {
-        return 'PERMISSION_ERROR'
-    }
-
-    if (
         status === 408 ||
         status === 504 ||
         message.includes('timeout') ||
@@ -180,8 +166,6 @@ function classifyError(error) {
     return 'PROVIDER_ERROR'
 }
 
-// REGISTER PROVIDER
-
 export function registerProvider({
     name,
     capabilities,
@@ -192,9 +176,7 @@ export function registerProvider({
         !Array.isArray(capabilities) ||
         typeof execute !== 'function'
     ) {
-        throw new Error(
-            'Invalid AI provider configuration.'
-        )
+        throw new Error('Invalid AI provider configuration.')
     }
 
     providers.set(name, {
@@ -215,14 +197,10 @@ export function registerProvider({
     }
 }
 
-// CHECK PROVIDER AVAILABILITY
-
 function isAvailable(name) {
     const health = providerHealth.get(name)
 
-    if (!health) return false
-
-    if (health.status === 'DISABLED') {
+    if (!health || health.status === 'DISABLED') {
         return false
     }
 
@@ -247,8 +225,6 @@ function isAvailable(name) {
     return health.status === 'AVAILABLE'
 }
 
-// UPDATE PROVIDER HEALTH
-
 function updateProviderHealth(
     name,
     status,
@@ -272,8 +248,6 @@ function updateProviderHealth(
     saveProviderHealth()
 }
 
-// RESET PROVIDER HEALTH
-
 export function resetProviderHealth(name) {
     const health = providerHealth.get(name)
 
@@ -290,8 +264,6 @@ export function resetProviderHealth(name) {
     return health
 }
 
-// ENABLE OR DISABLE PROVIDER
-
 export function setProviderEnabled(name, enabled) {
     const health = providerHealth.get(name)
 
@@ -300,71 +272,54 @@ export function setProviderEnabled(name, enabled) {
     }
 
     if (typeof enabled !== 'boolean') {
-        throw new Error(
-            'Enabled must be true or false.'
-        )
+        throw new Error('Enabled must be true or false.')
     }
 
     if (enabled) {
-        resetProviderHealth(name)
-
-    } else {
-        health.status = 'DISABLED'
-        health.lastError = null
-        health.cooldownUntil = null
-
-        saveProviderHealth()
+        return resetProviderHealth(name)
     }
+
+    health.status = 'DISABLED'
+    health.lastError = null
+    health.cooldownUntil = null
+
+    saveProviderHealth()
 
     return health
 }
 
-// COOLDOWN CONFIGURATION
-
 function getCooldown(errorType, error) {
     switch (errorType) {
         case 'QUOTA_EXHAUSTED':
+        case 'MODEL_UNAVAILABLE':
             return DEFAULT_COOLDOWN
 
         case 'RATE_LIMITED': {
             const retryAfter = Number(error.retryAfter)
 
-            if (
-                Number.isFinite(retryAfter) &&
-                retryAfter > 0
-            ) {
-                return retryAfter * 1000
-            }
-
-            return RATE_LIMIT_COOLDOWN
+            return Number.isFinite(retryAfter) && retryAfter > 0
+                ? retryAfter * 1000
+                : RATE_LIMIT_COOLDOWN
         }
 
         case 'SERVICE_UNAVAILABLE':
             return SERVICE_COOLDOWN
 
-        case 'MODEL_UNAVAILABLE':
-            return DEFAULT_COOLDOWN
-
         case 'TIMEOUT':
-            return ERROR_COOLDOWN
-
         case 'PROVIDER_ERROR':
             return ERROR_COOLDOWN
 
+        case 'AUTHENTICATION_ERROR':
+        case 'PERMISSION_ERROR':
+            return DEFAULT_COOLDOWN
+
         default:
-            return 0
+            return ERROR_COOLDOWN
     }
 }
 
-// UPDATE ERROR HEALTH
-
 function handleProviderError(provider, error) {
     const errorType = classifyError(error)
-
-    const cooldown = getCooldown(
-        errorType,
-        error
-    )
 
     const statusMap = {
         QUOTA_EXHAUSTED: 'QUOTA_EXHAUSTED',
@@ -381,21 +336,31 @@ function handleProviderError(provider, error) {
         provider.name,
         statusMap[errorType],
         error.message,
-        cooldown
+        getCooldown(errorType, error)
     )
 
     return errorType
 }
 
-// RUN AI WITH AUTOMATIC FALLBACK
+function getAvailableProviders(capability) {
+    return [...providers.values()]
+        .filter(provider =>
+            provider.capabilities.includes(capability) &&
+            isAvailable(provider.name)
+        )
+        .sort((a, b) => {
+            const priorityA = PROVIDER_PRIORITY.indexOf(a.name)
+            const priorityB = PROVIDER_PRIORITY.indexOf(b.name)
+
+            return (
+                (priorityA === -1 ? Infinity : priorityA) -
+                (priorityB === -1 ? Infinity : priorityB)
+            )
+        })
+}
 
 export async function runAI(capability, input) {
-    const availableProviders = [
-        ...providers.values()
-    ].filter(provider =>
-        provider.capabilities.includes(capability) &&
-        isAvailable(provider.name)
-    )
+    const availableProviders = getAvailableProviders(capability)
 
     if (availableProviders.length === 0) {
         throw new Error(
@@ -406,9 +371,7 @@ export async function runAI(capability, input) {
     const errors = []
 
     for (const provider of availableProviders) {
-        if (!isAvailable(provider.name)) {
-            continue
-        }
+        if (!isAvailable(provider.name)) continue
 
         try {
             console.log(
@@ -417,10 +380,7 @@ export async function runAI(capability, input) {
 
             const result = await provider.execute(input)
 
-            updateProviderHealth(
-                provider.name,
-                'AVAILABLE'
-            )
+            updateProviderHealth(provider.name, 'AVAILABLE')
 
             console.log(
                 `AI Provider successful: ${provider.name} | Capability: ${capability}`
@@ -431,7 +391,6 @@ export async function runAI(capability, input) {
                 capability,
                 result
             }
-
         } catch (error) {
             const errorType = handleProviderError(
                 provider,
@@ -460,20 +419,113 @@ export async function runAI(capability, input) {
     )
 }
 
-// GET PROVIDER HEALTH
+export async function runAIWithValidation(
+    capability,
+    input,
+    validator
+) {
+    if (typeof validator !== 'function') {
+        throw new Error('A response validator function is required.')
+    }
+
+    const availableProviders = getAvailableProviders(capability)
+
+    if (availableProviders.length === 0) {
+        throw new Error(
+            `NO_AVAILABLE_PROVIDER: No configured provider supports ${capability}.`
+        )
+    }
+
+    const errors = []
+    let lastResult = null
+    let lastProvider = null
+
+    for (const provider of availableProviders) {
+        if (!isAvailable(provider.name)) continue
+
+        try {
+            console.log(
+                `Validated AI Provider selected: ${provider.name} | Capability: ${capability}`
+            )
+
+            const result = await provider.execute(input)
+
+            lastResult = result
+            lastProvider = provider.name
+
+            let validated
+
+            try {
+                validated = await validator(result)
+            } catch (validationError) {
+                errors.push({
+                    provider: provider.name,
+                    type: 'INVALID_RESPONSE',
+                    message: validationError.message
+                })
+
+                console.error(
+                    `AI Response Validation Failed: ${provider.name}`,
+                    validationError.message
+                )
+
+                console.log(
+                    `Trying next provider after invalid response: ${provider.name}`
+                )
+
+                continue
+            }
+
+            updateProviderHealth(provider.name, 'AVAILABLE')
+
+            console.log(
+                `Validated AI Provider successful: ${provider.name}`
+            )
+
+            return {
+                provider: provider.name,
+                capability,
+                result,
+                validated
+            }
+        } catch (error) {
+            const errorType = handleProviderError(
+                provider,
+                error
+            )
+
+            errors.push({
+                provider: provider.name,
+                type: errorType,
+                message: error.message
+            })
+
+            console.error(
+                `AI Provider Error: ${provider.name} | ${errorType}`,
+                error.message
+            )
+        }
+    }
+
+    const error = new Error(
+        `ALL_PROVIDERS_FAILED_VALIDATION: ${JSON.stringify(errors)}`
+    )
+
+    error.lastResult = lastResult
+    error.lastProvider = lastProvider
+    error.validationErrors = errors
+
+    throw error
+}
 
 export function getProviderHealth() {
-    return [
-        ...providerHealth.entries()
-    ].map(([name, health]) => ({
+    return [...providerHealth.entries()].map(([name, health]) => ({
         name,
         status: health.status,
         lastError: health.lastError,
         lastUsed: health.lastUsed,
         cooldownUntil: health.cooldownUntil
-            ? new Date(
-                health.cooldownUntil
-            ).toISOString()
+            ? new Date(health.cooldownUntil).toISOString()
             : null
     }))
 }

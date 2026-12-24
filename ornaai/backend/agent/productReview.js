@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 import dotenv from 'dotenv'
-import './cloudflareProvider.js'
-import { runAI } from './providerManager.js'
+import './registerProviders.js'
+import { runAIWithValidation } from './providerManager.js'
 
 dotenv.config()
 
@@ -22,27 +22,93 @@ function createFallbackReview(aiResponse = '') {
             'Automated inspection could not produce a reliable structured comparison.'
         ],
         feedback: aiResponse
-            ? `Manual inspection required. AI observation: ${aiResponse.slice(0, 1000)}`
+            ? `Manual inspection required. AI observation: ${aiResponse.slice(0, 1500)}`
             : 'Manual product inspection is required.',
         revisionInstructions:
             'A human reviewer must inspect the original and generated images.'
     }
 }
 
+function extractResponse(result) {
+    const response =
+        result?.result?.response ??
+        result?.result?.description ??
+        result?.result?.choices?.[0]?.message?.content ??
+        result?.choices?.[0]?.message?.content ??
+        result?.response ??
+        result?.content
+
+    if (typeof response === 'string') {
+        return response.trim()
+    }
+
+    if (Array.isArray(response)) {
+        return response
+            .map(item => {
+                if (typeof item === 'string') return item
+                return item?.text || ''
+            })
+            .join('\n')
+            .trim()
+    }
+
+    if (response && typeof response === 'object') {
+        return JSON.stringify(response)
+    }
+
+    return ''
+}
+
 function extractJson(response) {
+    if (typeof response !== 'string' || !response.trim()) {
+        throw new Error('AI returned an empty response.')
+    }
+
     const cleaned = response
         .replace(/```json/gi, '')
         .replace(/```/g, '')
+        .replace(/^\s*Here is the JSON:?\s*/i, '')
         .trim()
 
     const start = cleaned.indexOf('{')
-    const end = cleaned.lastIndexOf('}')
 
-    if (start === -1 || end === -1 || end <= start) {
-        throw new Error('No valid JSON object found.')
+    if (start === -1) {
+        throw new Error('No JSON object found in AI response.')
     }
 
-    return JSON.parse(cleaned.substring(start, end + 1))
+    let depth = 0
+    let insideString = false
+    let escaped = false
+
+    for (let index = start; index < cleaned.length; index++) {
+        const character = cleaned[index]
+
+        if (insideString) {
+            if (escaped) {
+                escaped = false
+            } else if (character === '\\') {
+                escaped = true
+            } else if (character === '"') {
+                insideString = false
+            }
+
+            continue
+        }
+
+        if (character === '"') {
+            insideString = true
+        } else if (character === '{') {
+            depth++
+        } else if (character === '}') {
+            depth--
+
+            if (depth === 0) {
+                return JSON.parse(cleaned.slice(start, index + 1))
+            }
+        }
+    }
+
+    throw new Error('Incomplete JSON object in AI response.')
 }
 
 function validateReview(data) {
@@ -71,6 +137,10 @@ function validateReview(data) {
         'PARTIALLY_VISIBLE',
         'UNCERTAIN'
     ]
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Invalid inspection JSON object.')
+    }
 
     if (
         !decisions.includes(data.decision) ||
@@ -160,27 +230,23 @@ export async function reviewProduct(
     generatedPath,
     transformation
 ) {
-    // PREPARE ORIGINAL IMAGE
-
     const originalImage = await sharp(originalPath)
+        .rotate()
         .resize(700, 700, {
             fit: 'contain',
             background: '#ffffff'
         })
-        .jpeg()
+        .jpeg({ quality: 85 })
         .toBuffer()
-
-    // PREPARE GENERATED IMAGE
 
     const generatedImage = await sharp(generatedPath)
+        .rotate()
         .resize(700, 700, {
             fit: 'contain',
             background: '#ffffff'
         })
-        .jpeg()
+        .jpeg({ quality: 85 })
         .toBuffer()
-
-    // ORIGINAL IMAGE LABEL
 
     const originalLabel = Buffer.from(`
         <svg width="700" height="60">
@@ -194,8 +260,6 @@ export async function reviewProduct(
         </svg>
     `)
 
-    // GENERATED IMAGE LABEL
-
     const generatedLabel = Buffer.from(`
         <svg width="700" height="60">
             <rect width="700" height="60" fill="white"/>
@@ -207,8 +271,6 @@ export async function reviewProduct(
             </text>
         </svg>
     `)
-
-    // CREATE SIDE-BY-SIDE COMPARISON
 
     const comparisonImage = await sharp({
         create: {
@@ -240,13 +302,11 @@ export async function reviewProduct(
                 top: 60
             }
         ])
-        .jpeg()
+        .jpeg({ quality: 90 })
         .toBuffer()
 
     const imageBase64 =
         `data:image/jpeg;base64,${comparisonImage.toString('base64')}`
-
-    // QUALITY INSPECTION PROMPT
 
     const prompt = `
 You are OrnaAI's professional Jewellery Quality Inspector.
@@ -258,12 +318,12 @@ RIGHT: AI-generated campaign photograph.
 
 Requested transformation: ${transformation}
 
-Your PRIMARY responsibility is to determine whether the original jewellery product has been preserved.
+Your main responsibility is to determine whether the original jewellery product has been preserved.
 
-Inspect the following properties:
+Inspect:
 
 1. DESIGN:
-Compare the original and generated jewellery design, craftsmanship and visible components.
+Compare the jewellery design, craftsmanship and visible components.
 
 2. GEMSTONE PLACEMENT:
 Compare gemstone count, positions, arrangement, settings and spacing.
@@ -275,7 +335,7 @@ Check whether gemstone colours have changed.
 Compare the original and generated metal tones.
 
 5. SHAPE AND STRUCTURE:
-Check the outline, dimensions, pendant shape, links, chain, earring components and other visible structures.
+Check the outline, dimensions, pendant shape, links, chain and other visible structures.
 
 6. VISIBILITY:
 Determine whether the jewellery is sufficiently visible to inspect.
@@ -283,17 +343,17 @@ Determine whether the jewellery is sufficiently visible to inspect.
 7. INVENTED OR MISSING DETAILS:
 Identify additional, missing, replaced or altered jewellery components.
 
-IMPORTANT:
+IMPORTANT RULES:
 
 - A beautiful campaign is not necessarily an accurate product representation.
-- A different model, outfit or background is allowed.
+- Different models, outfits, lighting and backgrounds are allowed.
 - Do not penalize changes to the model, outfit, lighting or background.
-- Focus on the jewellery itself.
-- Do not assume that the product is preserved.
+- Focus only on the jewellery.
+- Do not assume the product is preserved.
 - Do not invent observations.
-- If the jewellery is too small or unclear, choose HUMAN_REVIEW.
+- If jewellery is too small or unclear, choose HUMAN_REVIEW.
 - Distinguish visible differences from details that cannot be verified.
-- Do not claim exact identity when visual evidence is insufficient.
+- Do not claim exact gemstone identity without sufficient visual evidence.
 
 SCORING:
 
@@ -313,22 +373,10 @@ Use when visible jewellery alterations, missing components or design differences
 HUMAN_REVIEW:
 Use when the comparison is unclear or important details cannot be verified.
 
-ISSUES:
-
-Every identified issue must be written as a specific observation.
-
-For example:
-- Original pendant has a teardrop shape; generated pendant has a different outline.
-- Original has green gemstones; generated image shows clear gemstones.
-- Original contains three visible decorative components; generated image contains two.
-
-Do not return an empty issues array when you have identified actual differences.
-
-REVISION INSTRUCTIONS:
-
-Provide practical instructions explaining what the next generation must correct.
+Every identified issue must be a specific visual observation.
 
 Return ONLY one valid JSON object.
+Do not use markdown or explanations outside the JSON.
 
 Use this exact structure:
 
@@ -356,12 +404,9 @@ Allowed decisions:
 APPROVE, REVISION_REQUIRED, HUMAN_REVIEW
 `
 
-    // CALL AI THROUGH PROVIDER MANAGER
-
-    const { result, provider } = await runAI('vision', {
+    const input = {
         model: MODEL,
         timeout: REQUEST_TIMEOUT,
-
         payload: {
             messages: [
                 {
@@ -380,53 +425,43 @@ APPROVE, REVISION_REQUIRED, HUMAN_REVIEW
                     ]
                 }
             ],
-
-            max_tokens: 1200,
+            max_tokens: 1800,
             temperature: 0
         }
-    })
-
-    console.log(`Quality inspection provider: ${provider}`)
-
-    // EXTRACT AI RESPONSE
-
-    const aiResponse =
-        result.result?.response ||
-        result.result?.description ||
-        result.result?.choices?.[0]?.message?.content ||
-        result.response
-
-    if (!aiResponse || typeof aiResponse !== 'string') {
-        console.error(
-            'Unexpected quality inspection response:',
-            JSON.stringify(result).slice(0, 1500)
-        )
-
-        throw new Error(
-            'The inspection model returned an empty or unexpected response.'
-        )
     }
 
-    console.log('\n========== ORNA AI RAW RESPONSE ==========\n')
-    console.log(aiResponse)
-    console.log('\n==========================================\n')
-
-    // PARSE AND VALIDATE REVIEW
-
     let review
+    let provider
 
     try {
-        const extractedJson = extractJson(aiResponse)
+        const response = await runAIWithValidation(
+            'vision',
+            input,
+            result => {
+                const aiResponse = extractResponse(result)
+                const extractedJson = extractJson(aiResponse)
 
-        review = validateReview(extractedJson)
-
-    } catch (error) {
-        console.error(
-            'OrnaAI Inspection Parsing Error:',
-            error.message
+                return validateReview(extractedJson)
+            }
         )
 
-        console.error('AI Inspection Response:', aiResponse)
+        provider = response.provider
+        review = response.validated
+
+        console.log(
+            `Quality inspection completed successfully using ${provider}.`
+        )
+    } catch (error) {
+        provider = error.lastProvider || 'Unavailable'
+
+        const aiResponse = error.lastResult
+            ? extractResponse(error.lastResult)
+            : ''
+
+        console.error(
+            'Quality inspection validation failed:',
+            error.message
+        )
 
         review = createFallbackReview(aiResponse)
     }

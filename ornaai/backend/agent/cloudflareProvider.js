@@ -97,7 +97,7 @@ async function executeCloudflare({
             const retryAfter = response.headers.get('retry-after')
 
             if (retryAfter) {
-                error.retryAfter = Number(retryAfter) * 1000
+                error.retryAfter = Number(retryAfter)
             }
 
             throw error

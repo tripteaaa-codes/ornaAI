@@ -8,10 +8,13 @@ function ClientSubmission() {
         email: '',
         phone: '',
         transformation: 'General',
-        brief: ''
+        brief: '',
+        watermarkPosition: 'bottom-right',
+        watermarkStrength: 70
     })
 
     const [images, setImages] = useState([])
+    const [brandLogo, setBrandLogo] = useState(null)
     const [loading, setLoading] = useState(false)
     const [message, setMessage] = useState('')
     const [success, setSuccess] = useState(false)
@@ -28,18 +31,33 @@ function ClientSubmission() {
         'Gemstone Colour'
     ]
 
+    const watermarkPositions = [
+        { value: 'top-left', label: 'Top Left' },
+        { value: 'top-center', label: 'Top Center' },
+        { value: 'top-right', label: 'Top Right' },
+        { value: 'center-left', label: 'Center Left' },
+        { value: 'center', label: 'Center' },
+        { value: 'center-right', label: 'Center Right' },
+        { value: 'bottom-left', label: 'Bottom Left' },
+        { value: 'bottom-center', label: 'Bottom Center' },
+        { value: 'bottom-right', label: 'Bottom Right' }
+    ]
+
     const handleChange = (e) => {
-        setForm({
-            ...form,
-            [e.target.name]: e.target.value
-        })
+        const { name, value } = e.target
+
+        setForm(previous => ({
+            ...previous,
+            [name]: value
+        }))
     }
 
     const handleImages = (e) => {
         const selectedImages = Array.from(e.target.files)
 
-        if (selectedImages.length > 20) {
-            setMessage('You can upload a maximum of 20 images.')
+        if (selectedImages.length > 1000) {
+            setMessage('You can upload a maximum of 1,000 images.')
+            e.target.value = ''
             return
         }
 
@@ -50,11 +68,32 @@ function ClientSubmission() {
 
         if (invalidImages.length > 0) {
             setMessage('Use JPG, PNG or WEBP images under 10 MB each.')
+            e.target.value = ''
             return
         }
 
         setImages(selectedImages)
         setMessage('')
+        setSuccess(false)
+    }
+
+    const handleLogo = (e) => {
+        const selectedLogo = e.target.files[0]
+
+        if (!selectedLogo) return
+
+        if (
+            !['image/jpeg', 'image/png', 'image/webp'].includes(selectedLogo.type) ||
+            selectedLogo.size > 10 * 1024 * 1024
+        ) {
+            setMessage('Use a JPG, PNG or WEBP logo under 10 MB.')
+            e.target.value = ''
+            return
+        }
+
+        setBrandLogo(selectedLogo)
+        setMessage('')
+        setSuccess(false)
     }
 
     const handleSubmit = async (e) => {
@@ -65,8 +104,14 @@ function ClientSubmission() {
             return
         }
 
+        if (!brandLogo) {
+            setMessage('Please upload your brand logo for branded delivery.')
+            return
+        }
+
         setLoading(true)
         setMessage('')
+        setSuccess(false)
 
         const formData = new FormData()
 
@@ -75,6 +120,7 @@ function ClientSubmission() {
         })
 
         formData.append('imageCount', images.length)
+        formData.append('brandLogo', brandLogo)
 
         images.forEach(image => {
             formData.append('images', image)
@@ -96,7 +142,9 @@ function ClientSubmission() {
             }
 
             setSuccess(true)
-            setMessage('Your project has been submitted successfully!')
+            setMessage(
+                result.message || 'Your project has been submitted successfully!'
+            )
 
             setForm({
                 brandName: '',
@@ -104,11 +152,13 @@ function ClientSubmission() {
                 email: '',
                 phone: '',
                 transformation: 'General',
-                brief: ''
+                brief: '',
+                watermarkPosition: 'bottom-right',
+                watermarkStrength: 70
             })
 
             setImages([])
-
+            setBrandLogo(null)
             e.target.reset()
 
         } catch (error) {
@@ -241,7 +291,7 @@ function ClientSubmission() {
                         </strong>
 
                         <span>
-                            Select up to 20 images · JPG, PNG, WEBP · 10 MB each
+                            Select up to 1,000 images · JPG, PNG, WEBP · 10 MB each
                         </span>
 
                         <input
@@ -254,16 +304,104 @@ function ClientSubmission() {
 
                     {images.length > 0 && (
                         <div className="selected-images">
-                            {images.map((image, index) => (
-                                <div key={index}>
+                            {images.slice(0, 10).map((image, index) => (
+                                <div key={`${image.name}-${index}`}>
                                     {image.name}
                                 </div>
                             ))}
+
+                            {images.length > 10 && (
+                                <div>
+                                    And {images.length - 10} more image(s)
+                                </div>
+                            )}
                         </div>
                     )}
 
                     <p className="image-count">
-                        {images.length} image(s) selected
+                        {images.length} / 1,000 image(s) selected
+                    </p>
+                </div>
+
+                <div className="form-section">
+                    <h2>04. Branded Delivery</h2>
+
+                    <div className="form-group">
+                        <label>Upload Your Brand Logo</label>
+
+                        <label className="upload-area">
+                            <span className="upload-icon">＋</span>
+
+                            <strong>
+                                {brandLogo ? 'Change Brand Logo' : 'Upload Brand Logo'}
+                            </strong>
+
+                            <span>
+                                JPG, PNG or WEBP · Maximum 10 MB
+                            </span>
+
+                            <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                onChange={handleLogo}
+                            />
+                        </label>
+
+                        {brandLogo && (
+                            <div className="brand-logo-preview">
+                                <span>
+                                    Selected logo: {brandLogo.name}
+                                </span>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="watermark-settings">
+
+                        <div className="form-group">
+                            <label>Watermark Position</label>
+
+                            <select
+                                name="watermarkPosition"
+                                value={form.watermarkPosition}
+                                onChange={handleChange}
+                            >
+                                {watermarkPositions.map(position => (
+                                    <option
+                                        key={position.value}
+                                        value={position.value}
+                                    >
+                                        {position.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="form-group">
+                            <label>
+                                Watermark Strength
+                                {' '}
+                                <span className="watermark-strength-value">
+                                    {form.watermarkStrength}%
+                                </span>
+                            </label>
+
+                            <input
+                                className="watermark-range"
+                                type="range"
+                                name="watermarkStrength"
+                                min="1"
+                                max="100"
+                                value={form.watermarkStrength}
+                                onChange={handleChange}
+                            />
+                        </div>
+
+                    </div>
+
+                    <p className="branding-note">
+                        Your brand logo will be applied to the generated
+                        campaign images using your selected position and strength.
                     </p>
                 </div>
 

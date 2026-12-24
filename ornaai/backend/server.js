@@ -3,9 +3,13 @@ import cors from 'cors'
 import multer from 'multer'
 import fs from 'fs'
 import sharp from 'sharp'
-import batchRouter from './agent/batchManager.js'
+import batchRouter, {
+    createBatchFromFiles,
+    recoverInterruptedBatches
+} from './agent/batchManager.js'
 import { createCreativePlan } from './agent/creativeAgent.js'
 import { reviewProduct } from './agent/productReview.js'
+import { recognizeJewellery } from './agent/jewelleryRecognition.js'
 import {
     runAI,
     getProviderHealth,
@@ -122,15 +126,14 @@ const storage = multer.diskStorage({
 })
 
 const upload = multer({
-
     storage,
 
     limits: {
-        fileSize: 10 * 1024 * 1024
+        fileSize: 10 * 1024 * 1024,
+        files: 1001
     },
 
     fileFilter: (req, file, cb) => {
-
         const allowedTypes = [
             'image/jpeg',
             'image/png',
@@ -142,10 +145,24 @@ const upload = multer({
         } else {
             cb(new Error('Only JPG, PNG and WEBP images are allowed'))
         }
+    }
+})
 
+fileFilter: (req, file, cb) => {
+
+    const allowedTypes = [
+        'image/jpeg',
+        'image/png',
+        'image/webp'
+    ]
+
+    if (allowedTypes.includes(file.mimetype)) {
+        cb(null, true)
+    } else {
+        cb(new Error('Only JPG, PNG and WEBP images are allowed'))
     }
 
-})
+}
 
 // TRANSFORMATION INSTRUCTIONS
 
@@ -541,30 +558,36 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
 
 // CREATE PROJECT
 
+// CREATE PROJECT AND START AI BATCH
+
 app.post(
     '/api/projects',
-    upload.array('images', 20),
+    upload.fields([
+        {
+            name: 'images',
+            maxCount: 1000
+        },
+        {
+            name: 'brandLogo',
+            maxCount: 1
+        }
+    ]),
     async (req, res) => {
-
         try {
-
             const {
-
                 brandName,
-
                 contactName,
-
                 email,
-
                 phone,
-
                 transformation,
-
                 imageCount,
-
-                brief
-
+                brief,
+                watermarkPosition = 'bottom-right',
+                watermarkStrength = '70'
             } = req.body
+
+            const images = req.files?.images || []
+            const brandLogo = req.files?.brandLogo?.[0]
 
             if (
                 !brandName ||
@@ -574,36 +597,77 @@ app.post(
                 !transformation ||
                 !brief
             ) {
-
                 return res.status(400).json({
-
                     success: false,
-
                     message: 'Please complete all required fields.'
-
                 })
-
             }
 
-            if (!req.files || req.files.length === 0) {
-
+            if (images.length === 0) {
                 return res.status(400).json({
-
                     success: false,
-
                     message: 'Please upload at least one jewellery image.'
-
                 })
+            }
 
+            if (!brandLogo) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Please upload your brand logo.'
+                })
+            }
+
+            const validPositions = [
+                'top-left',
+                'top-center',
+                'top-right',
+                'center-left',
+                'center',
+                'center-right',
+                'bottom-left',
+                'bottom-center',
+                'bottom-right'
+            ]
+
+            if (!validPositions.includes(watermarkPosition)) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Invalid watermark position.'
+                })
+            }
+
+            const strength = Number(watermarkStrength)
+
+            if (
+                !Number.isFinite(strength) ||
+                strength <= 0 ||
+                strength > 100
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Watermark strength must be greater than 0 and no more than 100.'
+                })
             }
 
             const projects = JSON.parse(
                 await fs.promises.readFile(projectsFile, 'utf-8')
             )
 
-            const project = {
+            const batchResult = await createBatchFromFiles({
+                brandName,
+                transformation,
+                brief,
+                watermarkPosition,
+                watermarkStrength: strength,
+                brandLogo,
+                files: images,
+                startProcessing: process.env.ORNA_DRY_RUN !== 'true'
+            })
 
+            const project = {
                 id: randomUUID(),
+
+                batchId: batchResult.batchId,
 
                 brandName,
 
@@ -615,27 +679,32 @@ app.post(
 
                 transformation,
 
-                imageCount: Number(imageCount) || req.files.length,
+                imageCount: Number(imageCount) || images.length,
 
                 brief,
 
-                images: req.files.map(file => ({
+                brandLogo: {
+                    filename: brandLogo.filename,
+                    path: brandLogo.path,
+                    size: brandLogo.size
+                },
 
+                watermarkPosition,
+
+                watermarkStrength: strength,
+
+                images: images.map(file => ({
                     filename: file.filename,
-
                     path: file.path,
-
                     size: file.size
-
                 })),
 
-                status: 'Pending Review',
+                status: 'Processing',
 
                 createdAt: new Date().toISOString()
-
             }
 
-            projects.push(project)
+            projects.unshift(project)
 
             await fs.promises.writeFile(
                 projectsFile,
@@ -643,31 +712,35 @@ app.post(
             )
 
             res.status(201).json({
-
                 success: true,
 
-                message: 'Your project has been submitted successfully.',
+                message: process.env.ORNA_DRY_RUN === 'true'
+                    ? 'Your project has been submitted successfully. AI processing is disabled in dry-run mode.'
+                    : 'Your project has been submitted successfully and AI processing has started.',
 
-                project
+                project,
 
+                batchId: batchResult.batchId,
+
+                batchStatus: batchResult.status,
+
+                total: batchResult.total
             })
 
         } catch (error) {
-
-            console.error(error)
+            console.error(
+                'Project Submission Error:',
+                error
+            )
 
             res.status(500).json({
-
                 success: false,
 
                 message: 'Unable to submit your project.',
 
                 error: error.message
-
             })
-
         }
-
     }
 )
 
@@ -708,62 +781,55 @@ app.post(
     '/api/agent/execute',
     upload.single('jewellery'),
     async (req, res) => {
-
         try {
-
             if (!req.file) {
-
                 return res.status(400).json({
-
                     success: false,
-
                     message: 'Please upload a jewellery image.'
-
                 })
-
             }
 
             const {
-
                 brandName,
-
                 transformation,
-
                 category,
-
                 model,
-
                 background,
-
                 outfit,
-
                 brief
-
             } = req.body
 
-            // STEP 1: CREATE CREATIVE PLAN
+            if (!transformation || !brief) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Transformation and creative brief are required.'
+                })
+            }
+
+            console.log('\nSTEP 1: JEWELLERY RECOGNITION')
+
+            const recognitionResult = await recognizeJewellery(
+                req.file.path
+            )
+
+            const recognition = recognitionResult.recognition
+
+            console.log('\nSTEP 2: CREATIVE DIRECTOR')
 
             const agentResult = await createCreativePlan({
-
                 brandName,
-
                 transformation,
-
-                category,
-
+                category: category || recognition.category,
                 model,
-
                 background,
-
                 outfit,
-
-                brief
-
+                brief,
+                recognition
             })
 
             const plan = agentResult.plan
 
-            // STEP 2: GENERATE IMAGE THROUGH PROVIDER MANAGER
+            console.log('\nSTEP 3: IMAGE GENERATION')
 
             const generatedImage = await generateCampaignImage(
                 req.file.path,
@@ -771,7 +837,6 @@ app.post(
             )
 
             const filename = `ornaai-agent-${Date.now()}.png`
-
             const generatedPath = `generated/${filename}`
 
             await fs.promises.writeFile(
@@ -779,7 +844,7 @@ app.post(
                 generatedImage
             )
 
-            // STEP 3: QUALITY INSPECTION
+            console.log('\nSTEP 4: QUALITY REVIEW')
 
             const reviewResult = await reviewProduct(
                 req.file.path,
@@ -787,15 +852,16 @@ app.post(
                 transformation
             )
 
-            // STEP 4: CREATE CAMPAIGN
+            console.log('\nSTEP 5: CAMPAIGN STORAGE')
 
             const campaign = {
-
                 id: randomUUID(),
 
                 brandName: brandName || 'OrnaAI',
 
                 transformation,
+
+                recognition,
 
                 originalImage:
                     `http://localhost:5000/uploads/${req.file.filename}`,
@@ -810,7 +876,6 @@ app.post(
                 status: 'Pending Human Approval',
 
                 createdAt: new Date().toISOString()
-
             }
 
             const campaigns = JSON.parse(
@@ -824,19 +889,20 @@ app.post(
                 JSON.stringify(campaigns, null, 2)
             )
 
-            // STEP 5: RETURN RESULT
+            console.log('\nCAMPAIGN COMPLETED SUCCESSFULLY')
 
             res.json({
-
                 success: true,
 
-                agent: 'OrnaAI Creative Director',
+                agent: 'OrnaAI Jewellery Campaign Agent',
 
                 status: 'Campaign generated successfully',
 
                 campaignId: campaign.id,
 
                 campaignStatus: campaign.status,
+
+                recognition,
 
                 creativePlan: plan,
 
@@ -845,28 +911,22 @@ app.post(
                 originalImage: campaign.originalImage,
 
                 generatedImage: campaign.generatedImage
-
             })
 
         } catch (error) {
-
             console.error(
                 'Agent Execution Error:',
                 error
             )
 
             res.status(500).json({
-
                 success: false,
 
                 message: 'OrnaAI could not complete the campaign.',
 
                 error: error.message
-
             })
-
         }
-
     }
 )
 
@@ -1010,12 +1070,29 @@ app.use((err, req, res, next) => {
 
 // START SERVER
 
+// START SERVER WITH BATCH RECOVERY
+
 const PORT = process.env.PORT || 5000
 
-app.listen(PORT, () => {
+async function startServer() {
+    try {
+        await recoverInterruptedBatches({
+            startProcessing: process.env.ORNA_DRY_RUN !== 'true'
+        })
 
-    console.log(
-        `OrnaAI Backend running on http://localhost:${PORT}`
-    )
+        app.listen(PORT, () => {
+            console.log(
+                `OrnaAI Backend running on http://localhost:${PORT}`
+            )
+        })
+    } catch (error) {
+        console.error(
+            'Backend startup recovery failed:',
+            error
+        )
 
-})
+        process.exit(1)
+    }
+}
+
+startServer()
