@@ -1123,3 +1123,234 @@
         flex-wrap: wrap;
     }
 }
+
+/* TEAM MANAGEMENT */
+
+.team-management-section {
+    margin-top: 55px;
+    padding-top: 30px;
+    border-top: 1px solid #e9e1d7;
+    scroll-margin-top: 30px;
+}
+
+.team-add-btn,
+.team-submit-btn {
+    padding: 12px 18px;
+    border: none;
+    border-radius: 6px;
+    background: #30271f;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+.team-add-btn:hover,
+.team-submit-btn:hover {
+    background: #987a57;
+}
+
+.team-overview {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 15px;
+    margin: 25px 0;
+}
+
+.team-stat-card {
+    padding: 22px;
+    background: #fff;
+    border: 1px solid #eee9e3;
+    border-radius: 10px;
+}
+
+.team-stat-card svg {
+    color: #987a57;
+    margin-bottom: 12px;
+}
+
+.team-stat-card p {
+    color: #82786e;
+    font-size: 12px;
+}
+
+.team-stat-card h3 {
+    margin-top: 8px;
+    color: #30271f;
+    font-family: Georgia, serif;
+    font-size: 27px;
+    font-weight: 400;
+}
+
+.team-success-message,
+.team-error-message {
+    padding: 13px 16px;
+    margin: 15px 0;
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.team-success-message {
+    background: #edf6ed;
+    color: #356b40;
+}
+
+.team-error-message {
+    background: #fff0ed;
+    color: #b43d32;
+}
+
+.team-member-form {
+    padding: 25px;
+    margin: 25px 0;
+    background: #fff;
+    border: 1px solid #eee9e3;
+    border-radius: 10px;
+}
+
+.team-member-form h3,
+.team-table-container h3 {
+    margin-bottom: 20px;
+    color: #30271f;
+    font-family: Georgia, serif;
+    font-size: 21px;
+    font-weight: 400;
+}
+
+.team-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 15px;
+}
+
+.team-form-grid input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 13px 14px;
+    border: 1px solid #e3d9cc;
+    border-radius: 6px;
+    outline: none;
+    background: #fff;
+    color: #30271f;
+    font-size: 13px;
+}
+
+.team-form-grid input:focus {
+    border-color: #b18a55;
+}
+
+.team-submit-btn {
+    margin-top: 20px;
+}
+
+.team-submit-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.team-table-container {
+    padding: 25px;
+    margin-top: 25px;
+    background: #fff;
+    border: 1px solid #eee9e3;
+    border-radius: 10px;
+}
+
+.team-table-scroll {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.team-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.team-table th {
+    padding: 15px 12px;
+    background: #f8f5f0;
+    color: #8d765a;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+
+.team-table td {
+    padding: 16px 12px;
+    border-bottom: 1px solid #eee9e3;
+    color: #51483f;
+    font-size: 12px;
+}
+
+.team-status-active,
+.team-status-inactive {
+    display: inline-block;
+    padding: 6px 10px;
+    border-radius: 20px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.team-status-active {
+    background: #edf6ed;
+    color: #356b40;
+}
+
+.team-status-inactive {
+    background: #fff0ed;
+    color: #b43d32;
+}
+
+.team-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.team-actions button {
+    padding: 8px 10px;
+    border: 1px solid #e3d9cc;
+    border-radius: 5px;
+    background: #fff;
+    color: #493c30;
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.team-actions button:hover {
+    border-color: #b18a55;
+    background: #f8f5f0;
+}
+
+@media (max-width: 768px) {
+    .team-overview {
+        grid-template-columns: 1fr;
+    }
+
+    .team-form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .team-management-section .projects-heading {
+        align-items: flex-start;
+        gap: 15px;
+        flex-wrap: wrap;
+    }
+
+    .team-table-container {
+        padding: 16px;
+    }
+}
+
+@media (max-width: 480px) {
+    .team-add-btn {
+        width: 100%;
+    }
+
+    .team-member-form {
+        padding: 18px;
+    }
+}

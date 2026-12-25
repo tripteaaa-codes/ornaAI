@@ -9,6 +9,11 @@ import {
     authenticateToken,
     requireAdmin
 } from './agent/auth.js'
+import {
+    reserveImage,
+    completeImageReservation,
+    releaseImageReservation
+} from './agent/quotaManager.js'
 import batchRouter, {
     createBatchFromFiles,
     recoverInterruptedBatches
@@ -29,6 +34,37 @@ const app = express()
 // IMAGE GENERATION THROUGH AI PROVIDER MANAGER
 
 async function generateCampaignImage(imagePath, prompt) {
+
+    if (process.env.ORNA_MOCK_IMAGE_GENERATION === 'true') {
+
+        console.log('MOCK MODE: Skipping AI image generation.')
+
+        if (process.env.ORNA_MOCK_IMAGE_FAILURE === 'true') {
+            throw new Error('Simulated image generation failure.')
+        }
+
+        const mockSvg = Buffer.from(`
+            <svg width="576" height="1024" xmlns="http://www.w3.org/2000/svg">
+                <rect width="576" height="1024" fill="#f4eee4"/>
+                <text x="288" y="470"
+                    text-anchor="middle"
+                    font-size="32"
+                    fill="#806b45"
+                    font-family="Arial">
+                    ORNA AI TEST IMAGE
+                </text>
+                <text x="288" y="525"
+                    text-anchor="middle"
+                    font-size="19"
+                    fill="#806b45"
+                    font-family="Arial">
+                    MOCK - NO AI PROVIDER CALLED
+                </text>
+            </svg>
+        `)
+
+        return await sharp(mockSvg).jpeg().toBuffer()
+    }
 
     const imageBuffer = await sharp(imagePath)
         .resize(511, 511, {
@@ -435,7 +471,9 @@ app.post('/api/upload', upload.single('jewellery'), (req, res) => {
 
 // SINGLE IMAGE GENERATION
 
-app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
+app.post('/api/generate', authenticateToken, upload.single('jewellery'), async (req, res) => {
+
+    let reservationId = null
 
     try {
 
@@ -525,6 +563,17 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
 
         `
 
+        const reservation = await reserveImage(req.user.id)
+
+        if (!reservation.success) {
+            return res.status(403).json({
+                success: false,
+                message: reservation.message
+            })
+        }
+
+        reservationId = reservation.reservationId
+
         const generatedImage = await generateCampaignImage(
             req.file.path,
             prompt
@@ -536,6 +585,13 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
             `generated/${filename}`,
             generatedImage
         )
+
+        await completeImageReservation(
+            req.user.id,
+            reservationId
+        )
+
+        reservationId = null
 
         res.json({
 
@@ -555,6 +611,20 @@ app.post('/api/generate', upload.single('jewellery'), async (req, res) => {
             'Image Generation Error:',
             error
         )
+
+        if (reservationId) {
+            try {
+                await releaseImageReservation(
+                    req.user.id,
+                    reservationId
+                )
+            } catch (releaseError) {
+                console.error(
+                    'Quota Reservation Release Error:',
+                    releaseError
+                )
+            }
+        }
 
         res.status(500).json({
 
@@ -587,6 +657,8 @@ app.post(
         }
     ]),
     async (req, res) => {
+        let reservationId = null
+
         try {
             const {
                 brandName,
@@ -793,8 +865,11 @@ app.post('/api/agent/plan', async (req, res) => {
 
 app.post(
     '/api/agent/execute',
+    authenticateToken,
     upload.single('jewellery'),
     async (req, res) => {
+        let reservationId = null
+
         try {
             if (!req.file) {
                 return res.status(400).json({
@@ -819,6 +894,17 @@ app.post(
                     message: 'Transformation and creative brief are required.'
                 })
             }
+
+            const reservation = await reserveImage(req.user.id)
+
+            if (!reservation.success) {
+                return res.status(403).json({
+                    success: false,
+                    message: reservation.message
+                })
+            }
+
+            reservationId = reservation.reservationId
 
             console.log('\nSTEP 1: JEWELLERY RECOGNITION')
 
@@ -857,6 +943,13 @@ app.post(
                 generatedPath,
                 generatedImage
             )
+
+            await completeImageReservation(
+                req.user.id,
+                reservationId
+            )
+
+            reservationId = null
 
             console.log('\nSTEP 4: QUALITY REVIEW')
 
@@ -933,6 +1026,20 @@ app.post(
                 error
             )
 
+            if (reservationId) {
+                try {
+                    await releaseImageReservation(
+                        req.user.id,
+                        reservationId
+                    )
+                } catch (releaseError) {
+                    console.error(
+                        'Agent Quota Reservation Release Error:',
+                        releaseError
+                    )
+                }
+            }
+
             res.status(500).json({
                 success: false,
 
@@ -988,6 +1095,7 @@ app.get('/api/campaigns', authenticateToken, async (req, res) => {
 // UPDATE CAMPAIGN STATUS
 
 app.patch('/api/campaigns/:id/status', authenticateToken, async (req, res) => {
+    let reservationId = null
 
     try {
 

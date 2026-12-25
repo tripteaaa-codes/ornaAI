@@ -7,7 +7,7 @@ function Footer() {
                 Reimagining jewellary photography through artificial intelligence.
             </p>
 
-            <div className="footer-section">'
+            <div className="footer-section">
                 <span>@ 2026 OrnaAI by opensawce</span>
                 <span>CRAFTED WITH CREATIVITY.</span>
             </div>

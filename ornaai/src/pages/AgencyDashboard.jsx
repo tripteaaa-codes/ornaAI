@@ -29,6 +29,20 @@ const API = 'http://localhost:5000'
 function AgencyDashboard() {
     const [projects, setProjects] = useState([])
     const [campaigns, setCampaigns] = useState([])
+    const [team, setTeam] = useState([])
+    const [teamLoading, setTeamLoading] = useState(false)
+    const [teamError, setTeamError] = useState('')
+    const [showTeamForm, setShowTeamForm] = useState(false)
+
+    const [teamForm, setTeamForm] = useState({
+        name: '',
+        email: '',
+        password: '',
+        imageAllowance: 100
+    })
+
+    const [teamSaving, setTeamSaving] = useState(false)
+    const [teamMessage, setTeamMessage] = useState('')
     const [loading, setLoading] = useState(true)
 
     const [user, setUser] = useState(null)
@@ -88,6 +102,36 @@ function AgencyDashboard() {
         }
     }
 
+    // FETCH TEAM MEMBERS
+
+    const fetchTeam = async () => {
+        if (user?.role !== 'admin') return
+
+        try {
+            setTeamLoading(true)
+            setTeamError('')
+
+            const response = await fetch(`${API}/api/auth/team`, {
+                credentials: 'include'
+            })
+
+            const result = await response.json()
+
+            if (!response.ok || !result.success) {
+                throw new Error(
+                    result.message || 'Unable to fetch team members.'
+                )
+            }
+
+            setTeam(result.team || [])
+
+        } catch (error) {
+            setTeamError(error.message)
+        } finally {
+            setTeamLoading(false)
+        }
+    }
+
     // CHECK EXISTING LOGIN SESSION
 
     useEffect(() => {
@@ -128,8 +172,144 @@ function AgencyDashboard() {
     useEffect(() => {
         if (user) {
             fetchDashboard()
+
+            if (user.role === 'admin') {
+                fetchTeam()
+            } else {
+                setTeam([])
+            }
         }
     }, [user])
+
+    // CREATE TEAM MEMBER
+
+    const createTeamMember = async (event) => {
+        event.preventDefault()
+
+        setTeamSaving(true)
+        setTeamMessage('')
+        setTeamError('')
+
+        try {
+            const response = await fetch(`${API}/api/auth/team`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    ...teamForm,
+                    imageAllowance: Number(teamForm.imageAllowance)
+                })
+            })
+
+            const result = await response.json()
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.message || 'Unable to create team member.')
+            }
+
+            setTeamMessage('Team member created successfully.')
+
+            setTeamForm({
+                name: '',
+                email: '',
+                password: '',
+                imageAllowance: 100
+            })
+
+            setShowTeamForm(false)
+            await fetchTeam()
+
+        } catch (error) {
+            setTeamError(error.message)
+        } finally {
+            setTeamSaving(false)
+        }
+    }
+
+
+    // UPDATE TEAM ALLOWANCE
+
+    const updateTeamAllowance = async (member) => {
+        const value = window.prompt(
+            `Enter new image allowance for ${member.name}:`,
+            member.imageAllowance
+        )
+
+        if (value === null || value.trim() === '') return
+
+        const imageAllowance = Number(value)
+
+        if (!Number.isInteger(imageAllowance) || imageAllowance < 0) {
+            setTeamError('Enter a valid non-negative whole number.')
+            return
+        }
+
+        try {
+            const response = await fetch(
+                `${API}/api/auth/team/${member.id}/allowance`,
+                {
+                    method: 'PATCH',
+                    credentials: 'include',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ imageAllowance })
+                }
+            )
+
+            const result = await response.json()
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.message || 'Unable to update allowance.')
+            }
+
+            setTeamMessage('Image allowance updated successfully.')
+            await fetchTeam()
+
+        } catch (error) {
+            setTeamError(error.message)
+        }
+    }
+
+
+    // ACTIVATE OR DEACTIVATE TEAM MEMBER
+
+    const toggleTeamStatus = async (member) => {
+        const active = !member.active
+
+        try {
+            const response = await fetch(
+                `${API}/api/auth/team/${member.id}/status`,
+                {
+                    method: 'PATCH',
+                    credentials: 'include',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ active })
+                }
+            )
+
+            const result = await response.json()
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.message || 'Unable to update account status.')
+            }
+
+            setTeamMessage(
+                active
+                    ? 'Team member activated.'
+                    : 'Team member deactivated.'
+            )
+
+            await fetchTeam()
+
+        } catch (error) {
+            setTeamError(error.message)
+        }
+    }
 
     // LOGIN
 
@@ -546,6 +726,13 @@ function AgencyDashboard() {
                         AI Campaigns
                     </a>
 
+                    {user?.role === 'admin' && (
+                        <a href="#team-management">
+                            <ShieldCheck size={16} />
+                            Team Management
+                        </a>
+                    )}
+
                     <a href="#quality">
                         <ShieldCheck size={19} />
                         Quality Inspection
@@ -733,6 +920,212 @@ function AgencyDashboard() {
                         </div>
                     )}
                 </section>
+
+                                {/* TEAM MANAGEMENT */}
+
+                {user?.role === 'admin' && (
+                    <section
+                        className="team-management-section"
+                        id="team-management"
+                    >
+                        <div className="projects-heading">
+                            <div>
+                                <p>ADMINISTRATION</p>
+                                <h2>Team Management</h2>
+                            </div>
+
+                            <button
+                                className="team-add-btn"
+                                onClick={() => setShowTeamForm(!showTeamForm)}
+                            >
+                                {showTeamForm ? 'Close Form' : '+ Add Team Member'}
+                            </button>
+                        </div>
+
+                        <div className="team-overview">
+                            <div className="team-stat-card">
+                                <ShieldCheck size={22} />
+                                <p>Total Team Members</p>
+                                <h3>{team.length}</h3>
+                            </div>
+
+                            <div className="team-stat-card">
+                                <CheckCircle size={22} />
+                                <p>Active Members</p>
+                                <h3>{team.filter(member => member.active).length}</h3>
+                            </div>
+
+                            <div className="team-stat-card">
+                                <Image size={22} />
+                                <p>Total Images Used</p>
+                                <h3>
+                                    {team.reduce(
+                                        (total, member) =>
+                                            total + Number(member.imagesUsed || 0),
+                                        0
+                                    )}
+                                </h3>
+                            </div>
+                        </div>
+
+                        {teamMessage && (
+                            <div className="team-success-message">
+                                {teamMessage}
+                            </div>
+                        )}
+
+                        {teamError && (
+                            <div className="team-error-message">
+                                {teamError}
+                            </div>
+                        )}
+
+                        {showTeamForm && (
+                            <form
+                                className="team-member-form"
+                                onSubmit={createTeamMember}
+                            >
+                                <h3>Add New Team Member</h3>
+
+                                <div className="team-form-grid">
+                                    <input
+                                        type="text"
+                                        placeholder="Full Name"
+                                        value={teamForm.name}
+                                        onChange={event =>
+                                            setTeamForm({
+                                                ...teamForm,
+                                                name: event.target.value
+                                            })
+                                        }
+                                        required
+                                    />
+
+                                    <input
+                                        type="email"
+                                        placeholder="Email Address"
+                                        value={teamForm.email}
+                                        onChange={event =>
+                                            setTeamForm({
+                                                ...teamForm,
+                                                email: event.target.value
+                                            })
+                                        }
+                                        required
+                                    />
+
+                                    <input
+                                        type="password"
+                                        placeholder="Password (minimum 12 characters)"
+                                        value={teamForm.password}
+                                        onChange={event =>
+                                            setTeamForm({
+                                                ...teamForm,
+                                                password: event.target.value
+                                            })
+                                        }
+                                        minLength={12}
+                                        required
+                                    />
+
+                                    <input
+                                        type="number"
+                                        placeholder="Image Allowance"
+                                        min="0"
+                                        value={teamForm.imageAllowance}
+                                        onChange={event =>
+                                            setTeamForm({
+                                                ...teamForm,
+                                                imageAllowance: event.target.value
+                                            })
+                                        }
+                                        required
+                                    />
+                                </div>
+
+                                <button
+                                    type="submit"
+                                    className="team-submit-btn"
+                                    disabled={teamSaving}
+                                >
+                                    {teamSaving
+                                        ? 'Creating Account...'
+                                        : 'Create Team Account'}
+                                </button>
+                            </form>
+                        )}
+
+                        <div className="team-table-container">
+                            <h3>Team Members & Image Usage</h3>
+
+                            {teamLoading ? (
+                                <p>Loading team members...</p>
+                            ) : team.length === 0 ? (
+                                <p>No team members added yet.</p>
+                            ) : (
+                                <div className="team-table-scroll">
+                                    <table className="team-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Member</th>
+                                                <th>Email</th>
+                                                <th>Status</th>
+                                                <th>Allowance</th>
+                                                <th>Used</th>
+                                                <th>Remaining</th>
+                                                <th>Actions</th>
+                                            </tr>
+                                        </thead>
+
+                                        <tbody>
+                                            {team.map(member => (
+                                                <tr key={member.id}>
+                                                    <td>{member.name}</td>
+                                                    <td>{member.email}</td>
+                                                    <td>
+                                                        <span className={
+                                                            member.active
+                                                                ? 'team-status-active'
+                                                                : 'team-status-inactive'
+                                                        }>
+                                                            {member.active
+                                                                ? 'Active'
+                                                                : 'Inactive'}
+                                                        </span>
+                                                    </td>
+                                                    <td>{member.imageAllowance}</td>
+                                                    <td>{member.imagesUsed}</td>
+                                                    <td>{member.imagesRemaining}</td>
+                                                    <td>
+                                                        <div className="team-actions">
+                                                            <button
+                                                                onClick={() =>
+                                                                    updateTeamAllowance(member)
+                                                                }
+                                                            >
+                                                                Edit Allowance
+                                                            </button>
+
+                                                            <button
+                                                                onClick={() =>
+                                                                    toggleTeamStatus(member)
+                                                                }
+                                                            >
+                                                                {member.active
+                                                                    ? 'Deactivate'
+                                                                    : 'Activate'}
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    </section>
+                )}
 
                 {/* CAMPAIGN MANAGEMENT */}
 
@@ -924,13 +1317,12 @@ function AgencyDashboard() {
                                         </div>
 
                                         <span
-                                            className={`campaign-status ${
-                                                campaign.status === 'Approved'
-                                                    ? 'approved'
-                                                    : campaign.status === 'Rejected'
-                                                        ? 'rejected'
-                                                        : 'pending'
-                                            }`}
+                                            className={`campaign-status ${campaign.status === 'Approved'
+                                                ? 'approved'
+                                                : campaign.status === 'Rejected'
+                                                    ? 'rejected'
+                                                    : 'pending'
+                                                }`}
                                         >
                                             {campaign.status}
                                         </span>

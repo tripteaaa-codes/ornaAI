@@ -130,6 +130,30 @@ function Studio() {
                 throw new Error('Please select a jewellery image.')
             }
 
+            const authResponse = await fetch(
+                'http://localhost:5000/api/auth/me',
+                {
+                    method: 'GET',
+                    credentials: 'include'
+                }
+            )
+
+            if (authResponse.status === 401) {
+                throw new Error(
+                    'Please log in through the Agency Dashboard to generate AI images.'
+                )
+            }
+
+            if (!authResponse.ok) {
+                throw new Error('Unable to verify your login. Please try again.')
+            }
+
+            const authData = await authResponse.json()
+
+            if (!authData.success || !authData.user) {
+                throw new Error('Please log in to access AI generation.')
+            }
+
             const formData = new FormData()
 
             formData.append('jewellery', selectedFile)
@@ -143,6 +167,7 @@ function Studio() {
                 'http://localhost:5000/api/generate',
                 {
                     method: 'POST',
+                    credentials: 'include',
                     body: formData
                 }
             )

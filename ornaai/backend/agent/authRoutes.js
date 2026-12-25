@@ -1,19 +1,38 @@
 import express from 'express'
 import bcrypt from 'bcryptjs'
-import fs from 'fs/promises'
+import { readUsers, updateUsers } from './userStore.js'
+import { randomUUID } from 'crypto'
 
 import {
     createToken,
     clearSession,
     authenticateToken,
+    requireAdmin,
     COOKIE_NAME,
     cookieOptions
 } from './auth.js'
 
 const router = express.Router()
-const usersFile = 'data/users.json'
 
 const loginAttempts = new Map()
+
+function publicUser(user) {
+    return {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        active: user.active,
+        imageAllowance: user.imageAllowance,
+        imagesUsed: user.imagesUsed || 0,
+        imagesRemaining: user.imageAllowance === null
+            ? null
+            : Math.max(
+                0,
+                user.imageAllowance - (user.imagesUsed || 0)
+            )
+    }
+}
 
 router.post('/login', async (req, res) => {
     try {
@@ -45,9 +64,7 @@ router.post('/login', async (req, res) => {
             })
         }
 
-        const users = JSON.parse(
-            await fs.readFile(usersFile, 'utf8')
-        )
+        const users = await readUsers()
 
         const user = users.find(
             item => item.email === email.trim().toLowerCase()
@@ -87,14 +104,7 @@ router.post('/login', async (req, res) => {
         res.json({
             success: true,
             message: 'Login successful.',
-            user: {
-                id: user.id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-                imageAllowance: user.imageAllowance,
-                imagesUsed: user.imagesUsed
-            }
+            user: publicUser(user)
         })
 
     } catch (error) {
@@ -121,6 +131,209 @@ router.post('/logout', (req, res) => {
         success: true,
         message: 'Logged out successfully.'
     })
+})
+
+router.get('/team', authenticateToken, requireAdmin, async (req, res) => {
+    try {
+        const users = await readUsers()
+
+        const team = users
+            .filter(user => user.role === 'team')
+            .map(publicUser)
+
+        res.json({
+            success: true,
+            total: team.length,
+            team
+        })
+
+    } catch (error) {
+        console.error('Team List Error:', error)
+
+        res.status(500).json({
+            success: false,
+            message: 'Unable to retrieve team members.'
+        })
+    }
+})
+
+
+router.post('/team', authenticateToken, requireAdmin, async (req, res) => {
+    try {
+        const { name, email, password, imageAllowance } = req.body
+
+        if (
+            typeof name !== 'string' ||
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            !name.trim() ||
+            !email.trim() ||
+            password.length < 12 ||
+            !Number.isInteger(imageAllowance) ||
+            imageAllowance < 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Provide a valid name, email, password of at least 12 characters, and non-negative image allowance.'
+            })
+        }
+
+        const normalizedEmail = email.trim().toLowerCase()
+
+        const passwordHash = await bcrypt.hash(password, 12)
+
+        const newUser = {
+            id: randomUUID(),
+            name: name.trim(),
+            email: normalizedEmail,
+            passwordHash,
+            role: 'team',
+            active: true,
+            imageAllowance,
+            imagesUsed: 0,
+            reservedImages: [],
+            createdAt: new Date().toISOString()
+        }
+
+        const result = await updateUsers(users => {
+            const existingUser = users.find(
+                user => user.email === normalizedEmail
+            )
+
+            if (existingUser) {
+                return {
+                    success: false,
+                    message: 'An account with this email already exists.'
+                }
+            }
+
+            users.push(newUser)
+
+            return {
+                success: true,
+                user: publicUser(newUser)
+            }
+        })
+
+        if (!result.success) {
+            return res.status(409).json(result)
+        }
+
+        res.status(201).json(result)
+
+    } catch (error) {
+        console.error('Team Creation Error:', error)
+
+        res.status(500).json({
+            success: false,
+            message: 'Unable to create team account.'
+        })
+    }
+})
+
+router.patch('/team/:id/allowance', authenticateToken, requireAdmin, async (req, res) => {
+    try {
+        const { imageAllowance } = req.body
+
+        if (
+            !Number.isInteger(imageAllowance) ||
+            imageAllowance < 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Image allowance must be a non-negative integer.'
+            })
+        }
+
+        const result = await updateUsers(users => {
+            const user = users.find(
+                item => item.id === req.params.id && item.role === 'team'
+            )
+
+            if (!user) {
+                return {
+                    success: false,
+                    status: 404,
+                    message: 'Team member not found.'
+                }
+            }
+
+            user.imageAllowance = imageAllowance
+
+            return {
+                success: true,
+                user: publicUser(user)
+            }
+        })
+
+        if (!result.success) {
+            return res.status(result.status).json({
+                success: false,
+                message: result.message
+            })
+        }
+
+        res.json(result)
+
+    } catch (error) {
+        console.error('Allowance Update Error:', error)
+
+        res.status(500).json({
+            success: false,
+            message: 'Unable to update image allowance.'
+        })
+    }
+})
+
+router.patch('/team/:id/status', authenticateToken, requireAdmin, async (req, res) => {
+    try {
+        const { active } = req.body
+
+        if (typeof active !== 'boolean') {
+            return res.status(400).json({
+                success: false,
+                message: 'Active status must be true or false.'
+            })
+        }
+
+        const result = await updateUsers(users => {
+            const user = users.find(
+                item => item.id === req.params.id && item.role === 'team'
+            )
+
+            if (!user) {
+                return {
+                    success: false,
+                    status: 404,
+                    message: 'Team member not found.'
+                }
+            }
+
+            user.active = active
+
+            return {
+                success: true,
+                user: publicUser(user)
+            }
+        })
+
+        if (!result.success) {
+            return res.status(result.status).json({
+                success: false,
+                message: result.message
+            })
+        }
+
+        res.json(result)
+
+    } catch (error) {
+        console.error('Team Status Update Error:', error)
+
+        res.status(500).json({
+            success: false,
+            message: 'Unable to update team member status.'
+        })
+    }
 })
 
 export default router
